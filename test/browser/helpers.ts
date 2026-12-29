@@ -410,6 +410,21 @@ export async function wheelAway(page: Page): Promise<{ key: string; offset: numb
   return last!;
 }
 
+/**
+ * Scrolls 60000 px down at once and answers the place there. {@link wheelAway} can stop on
+ * the way, which loads the rows there: use this when they are not to be loaded.
+ */
+export async function jumpAway(page: Page): Promise<{ key: string; offset: number }> {
+  await page.locator("#list").evaluate((host) => {
+    host.scrollTop += 60_000;
+  });
+  await expect
+    .poll(async () => Number((await place(page))?.key.replace("row-", "")))
+    .toBeGreaterThan(900);
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  return (await place(page))!;
+}
+
 /** Keys of the rows in the DOM, placeholders included, in DOM order. */
 export async function mountedKeys(page: Page, listId = "list"): Promise<string[]> {
   return (await measure(page, listId)).rows.map((row) => row.key);

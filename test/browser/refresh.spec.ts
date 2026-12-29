@@ -5,6 +5,7 @@ import {
   type Fixture,
   goTo,
   handFocusBack,
+  jumpAway,
   type ListOptions,
   type Markup,
   mountedKeys,
@@ -723,7 +724,7 @@ test("focus waits for a neighbor that is not mounted", async ({ page }) => {
 test("a neighbor is let go of when its list is hidden and refreshed again", async ({ page }) => {
   const fixture = await setUp(page, {});
   const { admin, list, row } = fixture;
-  const { key } = await wheelAway(page);
+  const { key } = await jumpAway(page);
   // So that the neighbor is a row that has not been loaded yet.
   for (let n = 265; n <= 700; n++) await admin("remove", { id: `row-${n}` });
   await admin("hold");
@@ -924,7 +925,7 @@ test("focus stays in a row when its row moves to another list", async ({ page, b
 test("focus that has moved on is not taken back", async ({ page }) => {
   const fixture = await setUp(page, {});
   const { admin, row } = fixture;
-  await wheelAway(page);
+  await jumpAway(page);
   await admin("remove", { id: "row-265" });
   // So that the neighbor has to be fetched.
   for (let n = 266; n <= 700; n++) await admin("remove", { id: `row-${n}` });
@@ -942,7 +943,7 @@ test("focus that has moved on is not taken back", async ({ page }) => {
 test("a row that waited for focus is let go when focus has left the list", async ({ page }) => {
   const fixture = await setUp(page, {});
   const { admin, row } = fixture;
-  await wheelAway(page);
+  await jumpAway(page);
   await admin("remove", { id: "row-265" });
   // So that the neighbor has to be fetched.
   for (let n = 266; n <= 700; n++) await admin("remove", { id: `row-${n}` });
