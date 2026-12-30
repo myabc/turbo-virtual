@@ -128,6 +128,17 @@ test("a page with another version marks the list stale and reloads the frame", a
   expect(requests).toEqual(["/frame"]);
 });
 
+test("removing a stale list from its frame prevents a page visit", async ({ page }) => {
+  const fixture = await openRecovering(page, { mode: "frame" });
+  await watch(page);
+  await fixture.list.evaluate((host) => {
+    host.addEventListener("turbo-virtual:stale", () => host.remove());
+  });
+  await goStale(page, fixture);
+  expect(await page.evaluate(() => window.visits)).toBe(0);
+  await expect(fixture.list).not.toBeAttached();
+});
+
 test("without a reloadable frame the page is refreshed", async ({ page }) => {
   const fixture = await openRecovering(page);
   await watch(page);

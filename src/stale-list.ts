@@ -59,7 +59,7 @@ export class StaleList {
     this.#refresh = "undecided";
     this.#isOverdue = false;
     clearTimeout(this.#timer);
-    if (!reportStale(this.#host, detail) || !this.#recovers) {
+    if (!reportStale(this.#host, detail) || this.#options.signal.aborted || !this.#recovers) {
       this.#refresh = "none";
       return;
     }
