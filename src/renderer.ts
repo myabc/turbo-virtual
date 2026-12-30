@@ -1,9 +1,4 @@
-import type { MorphOptions } from "@hotwired/turbo";
-import { isField } from "./focus.ts";
-import { pageTurbo } from "./page-turbo.ts";
-
-/** With options that Turbo hands on to Idiomorph, and that its types do not declare. */
-type IdiomorphOptions = MorphOptions & { ignoreActiveValue: boolean; restoreFocus: boolean };
+import { updateRow } from "./row-update.ts";
 
 /** A row to mount and its position, in px from the top of the scroller's content. */
 export interface RenderItem {
@@ -232,36 +227,13 @@ export class Renderer {
     return row;
   }
 
-  /** Whether an update keeps the elements inside a row. */
-  get morphs(): boolean {
-    return pageTurbo()?.morphElements !== undefined;
-  }
-
   #update(row: HTMLElement, html: string): HTMLElement {
     // A row the server rendered inline has no record yet, nor any trace of ours.
     const current = this.#html.get(row) ?? row.outerHTML;
     this.#html.set(row, html);
     if (current === html) return row;
     const next = buildRow(html);
-    if (this.morphs) {
-      // Turbo hands the options on to Idiomorph, which then leaves the value of the active
-      // element alone, and its children with it: so only for a field of this row, or a row
-      // that has or gets focus would not be updated at all.
-      // https://github.com/bigskysoftware/idiomorph#form-fields
-      const active = document.activeElement;
-      const options: IdiomorphOptions = {
-        ignoreActiveValue: row.contains(active) && isField(active),
-        // It throws where the new control has no text selection. `PinnedRows` restores focus.
-        restoreFocus: false,
-      };
-      // By the tag: a morph keeps the element only when that is the same.
-      const isReplaced = row.localName !== next.localName;
-      pageTurbo()!.morphElements(row, next, options);
-      if (isReplaced) return this.#replacementOf(row, html);
-    } else {
-      row.replaceChildren(...next.childNodes);
-    }
-    return row;
+    return updateRow(row, next) ? this.#replacementOf(row, html) : row;
   }
 
   /** The row that a morph has put in the place of `row`, or `row` when it has not. */

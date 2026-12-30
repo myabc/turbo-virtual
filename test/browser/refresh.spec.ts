@@ -1040,6 +1040,25 @@ test("a morph that comes back is used again", async ({ page }) => {
   expect(await button.evaluate((element) => "original" in element)).toBe(true);
 });
 
+test("a morph that is null counts as none, and a draft is kept", async ({ page }) => {
+  const { admin, list, row } = await openList(page);
+  await page.evaluate(() => {
+    Object.assign(window, { Turbo: { ...window.Turbo, morphElements: null } });
+  });
+  const input = row("row-5").locator("input");
+  await input.focus();
+  await page.keyboard.type("draft");
+  await admin("bump", { id: "row-5" });
+  await admin("bump", { id: "row-6" });
+  await list.evaluate((host: TurboVirtualListElement) => host.invalidate());
+  await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 1");
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 0");
+  await expect(input).toHaveValue("draft");
+  await expect(input).toBeFocused();
+  await row("row-6").focus();
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+});
+
 const lostControls = [
   ["disabled", "kept"],
   ['style="visibility: hidden"', "kept"],

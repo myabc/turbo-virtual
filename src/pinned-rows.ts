@@ -1,5 +1,6 @@
-import { captureFocus, type FocusRecord, focusRow, isField, restoreFocus, rowOf } from "./focus.ts";
+import { captureFocus, type FocusRecord, focusRow, restoreFocus, rowOf } from "./focus.ts";
 import { keyOf } from "./renderer.ts";
+import { focusHoldsUpdates, isField } from "./row-update.ts";
 
 /** What {@link PinnedRows} needs to know of the list. */
 export interface PinnedRowsOptions {
@@ -8,8 +9,6 @@ export interface PinnedRowsOptions {
   isPlaceholder: (row: Element) => boolean;
   /** Whether a row's content cannot be had: then focus is given up for it. */
   isUnavailable: (key: string) => boolean;
-  /** Whether an update keeps the elements inside a row. */
-  morphs: () => boolean;
   /** Called when the list has to be rendered again. */
   onChange: () => void;
 }
@@ -63,7 +62,7 @@ export class PinnedRows {
     const row = this.#list.querySelector(`:scope > #${CSS.escape(key)}`);
     if (!row) return false;
     if (row.hasAttribute(PINNED)) return true;
-    if (this.#options.morphs()) return false;
+    if (!focusHoldsUpdates()) return false;
     // Its children are replaced: what has focus among them, or what is typed into the row.
     const active = document.activeElement;
     return active === row ? isField(row) : row.contains(active);
@@ -83,15 +82,15 @@ export class PinnedRows {
    * @param signal - Ends all listening.
    */
   observe(signal: AbortSignal): void {
-    const { isHidden, morphs, onChange } = this.#options;
+    const { isHidden, onChange } = this.#options;
     const check = () => {
       if (!sameKeys(this.#keys, this.#read())) onChange();
     };
     // Without a morph, focus alone can have kept a row from its update, also one that
     // stays pinned.
     const focusLeftRow = () => {
-      if (morphs()) check();
-      else onChange();
+      if (focusHoldsUpdates()) onChange();
+      else check();
     };
     this.#list.addEventListener(
       "focusin",
