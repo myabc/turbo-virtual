@@ -84,6 +84,7 @@ export class Renderer {
 
     const { mounted, removed } = this.#removeUnwanted(new Set(items.map((item) => item.key)));
     const rows = new Map<string, HTMLElement>();
+    const active = "moveBefore" in this.#list ? document.activeElement : null;
     let cursor = this.#list.firstElementChild;
     let previousEnd = items[0]?.start ?? margin;
     for (const item of items) {
@@ -105,8 +106,11 @@ export class Renderer {
       }
       row ??= content === undefined ? this.#buildPlaceholder(item.key) : this.#build(content);
 
-      if (cursor === row) cursor = row.nextElementSibling;
-      else this.#place(row, cursor);
+      // Chromium can scroll to a focused row moved with moveBefore. Leave it in
+      // place and put the remaining rows after it, including any that preceded it.
+      if (cursor === row || (active && row.contains(active))) {
+        cursor = row.nextElementSibling;
+      } else this.#place(row, cursor);
 
       row.setAttribute("data-index", String(item.index));
       // Every time, as a row that stays mounted can move and a morph drops the attributes.

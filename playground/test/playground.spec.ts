@@ -751,13 +751,7 @@ test("the top row stays in its place as the rows around it mount", async ({ page
   await expect(note).toHaveValue("ab");
 });
 
-// Records what the element does now, not what it should do. The message at the top of the
-// view has not moved, so the view should stay with it. This takes a row that has focus and
-// moves up, and a browser with moveBefore().
-test("present behavior: the view follows a row with focus that moves up", async ({
-  page,
-  request,
-}) => {
+test("the view stays put when a focused row moves up", async ({ page, request }) => {
   await page.goto("/live");
   await goTo(page, "msg_8763", 30);
   const row = page.locator("#msg_8764");
@@ -769,9 +763,13 @@ test("present behavior: the view follows a row with focus that moves up", async 
     page.evaluate(() => window.Turbo.visit(location.href, { action: "replace" })),
   );
   await expect(row).toHaveAttribute("data-index", "6763");
-  await expectLoadedAround(row);
-  await expect(note).toBeInViewport();
-  await expect(page.locator("#msg_8763")).not.toBeAttached();
+  await expectLoadedAround(page.locator("#msg_8763"));
+  await expectPlace(page, "msg_8763", 30);
+  const indices = await page
+    .locator("#rows > *")
+    .evaluateAll((rows) => rows.map((element) => Number(element.getAttribute("data-index"))));
+  expect(indices).toEqual(indices.toSorted((a, b) => a - b));
+  await expect(note).toBeFocused();
 });
 
 test("a change to a message empties its note, unless the note has focus", async ({ page }) => {
