@@ -69,6 +69,9 @@ export class Renderer {
    * @param margin - The list's offset inside the scroller.
    * @param html - Answers a row's HTML, or undefined to show a placeholder.
    * @param isHeld - Answers true for a row that is held, and so has to be left as it is.
+   * @param signal - Aborts when the application takes the list out, which it can do from
+   *   any change to a row. A list that was moved then already has the rows of its new start.
+   * @returns Null when `signal` has aborted.
    */
   render(
     items: readonly RenderItem[],
@@ -76,18 +79,23 @@ export class Renderer {
     margin: number,
     html: (key: string) => string | undefined,
     isHeld: (key: string) => boolean,
-  ): RenderResult {
+    signal: AbortSignal,
+  ): RenderResult | null {
     const { style } = this.#list;
     // First, so that the scroll position is not clamped while rows change.
     this.reserve(total);
     const size = this.#announcedSize();
 
-    const { mounted, removed } = this.#removeUnwanted(new Set(items.map((item) => item.key)));
+    const { mounted, removed } = this.#removeUnwanted(
+      new Set(items.map((item) => item.key)),
+      signal,
+    );
     const rows = new Map<string, HTMLElement>();
     const active = "moveBefore" in this.#list ? document.activeElement : null;
     let cursor = this.#list.firstElementChild;
     let previousEnd = items[0]?.start ?? margin;
     for (const item of items) {
+      if (signal.aborted) return null;
       const content = html(item.key);
       let row = mounted.get(item.key);
       if (row && content !== undefined) {
@@ -104,6 +112,7 @@ export class Renderer {
           this.#html.set(row, row.outerHTML);
         }
       }
+      if (signal.aborted) return null;
       row ??= content === undefined ? this.#buildPlaceholder(item.key) : this.#build(content);
 
       // Chromium can scroll to a focused row moved with moveBefore. Leave it in
@@ -111,6 +120,7 @@ export class Renderer {
       if (cursor === row || (active && row.contains(active))) {
         cursor = row.nextElementSibling;
       } else this.#place(row, cursor);
+      if (signal.aborted) return null;
 
       row.setAttribute("data-index", String(item.index));
       // Every time, as a row that stays mounted can move and a morph drops the attributes.
@@ -121,6 +131,7 @@ export class Renderer {
       previousEnd = item.end;
       rows.set(item.key, row);
     }
+    if (signal.aborted) return null;
 
     style.paddingTop = `${(items[0]?.start ?? margin) - margin}px`;
     style.paddingBottom = `${Math.max(0, total - (previousEnd - margin))}px`;
@@ -196,13 +207,17 @@ export class Renderer {
     return [...this.#list.children] as HTMLElement[];
   }
 
-  #removeUnwanted(wanted: ReadonlySet<string>): {
+  #removeUnwanted(
+    wanted: ReadonlySet<string>,
+    signal: AbortSignal,
+  ): {
     mounted: Map<string, HTMLElement>;
     removed: string[];
   } {
     const mounted = new Map<string, HTMLElement>();
     const removed: string[] = [];
     for (const row of this.#rows()) {
+      if (signal.aborted) break;
       const key = keyOf(row);
       if (wanted.has(key) && !mounted.has(key)) {
         mounted.set(key, row);

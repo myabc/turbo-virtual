@@ -690,3 +690,170 @@ test("hidden invalidation arms one wake-up ResizeObserver without spinning", asy
   expect(await observerCount()).toBe(afterInvalidate);
   expect(errors).toEqual([]);
 });
+
+for (const change of ["removes", "moves"] as const) {
+  test(`a render ends when a row ${change} the list as it connects`, async ({ page }) => {
+    const { list, row } = await openList(page, {
+      tags: ["div", "leaving-row"],
+      pageSize: 64,
+      scroller: "shared",
+    });
+    await page.addStyleTag({ content: "leaving-row { display: block; height: 88px }" });
+    await expect(row("row-1")).toHaveAttribute("data-index", "0");
+    const after = await list.evaluate(async (host: TurboVirtualListElement, change) => {
+      const scroller = document.getElementById("scroller")!;
+      let hasLeft = false;
+      // Those with a signal go when it aborts, and are the element's own.
+      const listeners = new Set<unknown>();
+      const add = scroller.addEventListener.bind(scroller);
+      const remove = scroller.removeEventListener.bind(scroller);
+      scroller.addEventListener = (type: string, ...rest: [never, AddEventListenerOptions?]) => {
+        if (hasLeft && type === "scroll" && !rest[1]?.signal) listeners.add(rest[0]);
+        add(type, ...rest);
+      };
+      scroller.removeEventListener = (type: string, ...rest: [never, never]) => {
+        if (type === "scroll") listeners.delete(rest[0]);
+        remove(type, ...rest);
+      };
+      const server = host.source!;
+      let loads = 0;
+      host.source = {
+        load(request) {
+          if (hasLeft) loads++;
+          return server.load(request);
+        },
+      };
+      let isArmed = false;
+      customElements.define(
+        "leaving-row",
+        class extends HTMLElement {
+          connectedCallback() {
+            if (!isArmed) return;
+            isArmed = false;
+            hasLeft = true;
+            // In place, which stops the list and starts it anew.
+            if (change === "moves") host.parentElement!.insertBefore(host, host.nextSibling);
+            else host.remove();
+          }
+        },
+      );
+      // By less than a page, so that the render mounts rows it has.
+      scroller.scrollTop += 700;
+      isArmed = true;
+      host.retry();
+      const indexes = [...host.querySelectorAll("#rows > *")].map((row) =>
+        Number(row.getAttribute("data-index")),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return { hasLeft, listeners: listeners.size, hasLoaded: loads > 0, indexes };
+    }, change);
+    // Moved, it has started anew. Removed, it leaves nothing behind.
+    const isMoved = change === "moves";
+    const { indexes, ...rest } = after;
+    expect(rest).toEqual({ hasLeft: true, listeners: isMoved ? 1 : 0, hasLoaded: isMoved });
+    // At once, as a later render would put the rows right.
+    if (isMoved) expect(indexes).toEqual(indexes.map((_, i) => indexes[0]! + i));
+  });
+}
+
+for (const callback of ["connectedCallback", "disconnectedCallback"] as const) {
+  test(`a list moved in a row's ${callback} shows the rows of where it is now`, async ({
+    page,
+  }) => {
+    const { list, row } = await openList(page, {
+      tags: ["div", "leaving-row"],
+      pageSize: 64,
+      scroller: "shared",
+    });
+    await page.addStyleTag({ content: "leaving-row { display: block; height: 88px }" });
+    await page.locator("#scroller").evaluate((scroller) => {
+      scroller.scrollTop = 2000;
+    });
+    const first = page.locator("#rows > *").first();
+    await expect
+      .poll(async () => Number(await first.getAttribute("data-index")))
+      .toBeGreaterThan(10);
+    const { hasLeft, indexes } = await list.evaluate((host: TurboVirtualListElement, callback) => {
+      const scroller = document.getElementById("scroller")!;
+      let hasLeft = false;
+      let isArmed = false;
+      const leave = () => {
+        if (!isArmed) return;
+        isArmed = false;
+        hasLeft = true;
+        scroller.scrollTop = 0;
+        host.parentElement!.insertBefore(host, host.nextSibling);
+      };
+      class LeavingRow extends HTMLElement {}
+      Object.assign(LeavingRow.prototype, { [callback]: leave });
+      customElements.define("leaving-row", LeavingRow);
+      // Back up, so that the rows are mounted before others that the new start removes.
+      scroller.scrollTop = 1500;
+      isArmed = true;
+      host.retry();
+      const rows = [...host.querySelectorAll("#rows > *")];
+      return { hasLeft, indexes: rows.map((row) => Number(row.getAttribute("data-index"))) };
+    }, callback);
+    expect(hasLeft).toBe(true);
+    expect(indexes.length).toBeGreaterThan(5);
+    expect(indexes).toEqual(indexes.map((_, i) => indexes[0]! + i));
+    await expect(row("row-1")).toHaveAttribute("data-index", "0");
+  });
+}
+
+test("a render ends when a listener removes the list as a row is focused", async ({ page }) => {
+  const { list, row } = await openList(page);
+  await expect(row("row-1")).toHaveAttribute("data-index", "0");
+  const mounted = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const rows = host.querySelector("#rows")!;
+    host.addEventListener(
+      "focusin",
+      () => {
+        host.retry();
+        host.remove();
+        rows.replaceChildren();
+      },
+      { once: true },
+    );
+    await host.reveal("row-1", { focus: true });
+    return { isConnected: host.isConnected, rows: rows.childElementCount };
+  });
+  expect(mounted).toEqual({ isConnected: false, rows: 0 });
+});
+
+test("a list that a row removes as it is measured leaves its scroller alone", async ({ page }) => {
+  const { list, row } = await openList(page, {
+    tags: ["div", "leaving-row"],
+    pageSize: 64,
+    scroller: "shared",
+  });
+  await expect(row("row-1")).toHaveAttribute("data-index", "0");
+  const after = await list.evaluate((host: TurboVirtualListElement) => {
+    const scroller = document.getElementById("scroller")!;
+    let hasLeft = false;
+    let listeners = 0;
+    const add = scroller.addEventListener.bind(scroller);
+    scroller.addEventListener = (type: string, ...rest: [never, AddEventListenerOptions?]) => {
+      if (hasLeft && type === "scroll" && !rest[1]?.signal) listeners++;
+      add(type, ...rest);
+    };
+    let isArmed = false;
+    customElements.define(
+      "leaving-row",
+      class extends HTMLElement {
+        override getBoundingClientRect() {
+          if (isArmed) {
+            isArmed = false;
+            hasLeft = true;
+            host.remove();
+          }
+          return super.getBoundingClientRect();
+        }
+      },
+    );
+    isArmed = true;
+    host.retry();
+    return { hasLeft, listeners };
+  });
+  expect(after).toEqual({ hasLeft: true, listeners: 0 });
+});

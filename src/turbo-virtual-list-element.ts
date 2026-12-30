@@ -296,15 +296,19 @@ export class TurboVirtualListElement extends HTMLElement {
       signal,
       delegate: {
         mount: (items, total, margin) => {
-          const { rows, removed } = this.#pins.updating(() =>
+          const result = this.#pins.updating(() =>
             renderer.render(
               items,
               total,
               margin,
               (key) => this.#pages.get(key),
               (key) => this.#pins.isHeld(key),
+              signal,
             ),
           );
+          // Restoring focus can have the list taken out as well.
+          if (!result || signal.aborted) return null;
+          const { rows, removed } = result;
           this.#pages.evicted(removed);
           this.#warnOfMargins(rows);
           const measure: HTMLElement[] = [];
@@ -314,8 +318,11 @@ export class TurboVirtualListElement extends HTMLElement {
           return { rows, measure, holdPlace: this.#position.isSeeking };
         },
         settled: (items, rows) => {
+          // Each can have the application take the list out: by its source, or as focus moves.
           this.#pages.want(items.map((item) => item.index));
+          if (signal.aborted) return;
           this.#position.afterRender(rows);
+          if (signal.aborted) return;
           this.#pins.afterRender(rows);
         },
         updatePins: () => this.#pins.update(),

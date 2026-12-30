@@ -47,8 +47,11 @@ export interface ScrollNotice {
 
 /** How {@link RowWindow} coordinates each render pass with the rest of the element. */
 export interface RowWindowDelegate {
-  /** Mounts `items` into the list and returns the mounted rows. */
-  mount(items: readonly RenderItem[], totalSize: number, scrollMargin: number): MountOutput;
+  /**
+   * Mounts `items` into the list and returns the mounted rows, or null when the application
+   * has taken the list out meanwhile.
+   */
+  mount(items: readonly RenderItem[], totalSize: number, scrollMargin: number): MountOutput | null;
   /** Called once a render pass converges without triggering another pass. */
   settled(items: readonly RenderItem[], rows: ReadonlyMap<string, HTMLElement>): void;
   /** Re-reads pins before eviction; returns whether the pinned set changed. */
@@ -293,16 +296,18 @@ export class RowWindow {
     if (this.#rendering) return;
     this.#rendering = true;
     try {
-      while (this.#renderAgain) {
+      // Anything that changes or focuses a row can have the application take the list out.
+      while (this.#renderAgain && !this.#options.signal.aborted) {
         this.#renderAgain = false;
-        const { items, rows } = this.#renderPass(state.virtualizer, state.heights);
+        const pass = this.#renderPass(state.virtualizer, state.heights);
+        if (!pass) return;
         if (this.#renderAgain) continue;
         // Before `settled`: our own scrolls inside `settled` update `#settledAt`
         // again, while anything else that scrolls stays visible as movement.
         // `items` still matches virtual-core's range because any resize or offset
         // change that alters it sets `#renderAgain` and loops instead of settling.
         this.#settledAt = this.#scroller.offset;
-        this.#options.delegate.settled(items, rows);
+        this.#options.delegate.settled(pass.items, pass.rows);
       }
     } finally {
       this.#rendering = false;
@@ -501,13 +506,14 @@ export class RowWindow {
     if (this.#renderAgain) queueMicrotask(() => this.render());
   }
 
+  /** Answers null when the application has taken the list out meanwhile. */
   #renderPass(
     virtualizer: ListVirtualizer,
     heights: RowHeights,
   ): {
     items: readonly RenderItem[];
     rows: ReadonlyMap<string, HTMLElement>;
-  } {
+  } | null {
     this.catchUp();
     if (this.#scrollOwed) {
       this.#scrollOwed = false;
@@ -526,11 +532,13 @@ export class RowWindow {
       virtualizer.setOptions({ ...virtualizer.options, scrollMargin });
     }
     const items = virtualizer.getVirtualItems();
-    const { rows, measure, holdPlace } = this.#options.delegate.mount(
+    const mounted = this.#options.delegate.mount(
       items,
       virtualizer.getTotalSize(),
       virtualizer.options.scrollMargin,
     );
+    if (!mounted) return null;
+    const { rows, measure, holdPlace } = mounted;
     heights.rendered(items, virtualizer.options.scrollMargin);
 
     // A row can scroll as it connects, before its height corrects the scroll offset.
@@ -545,6 +553,9 @@ export class RowWindow {
       );
       virtualizer.resizeItem(virtualizer.indexFromElement(row), height);
     }
+    // A row can answer for its own height. virtual-core has let go of the scroller by then,
+    // and would listen to it again.
+    if (this.#options.signal.aborted) return null;
     virtualizer._willUpdate();
     return { items, rows };
   }
