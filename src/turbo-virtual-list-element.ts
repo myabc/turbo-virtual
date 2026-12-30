@@ -69,6 +69,7 @@ export class TurboVirtualListElement extends HTMLElement {
   /** Whether the reader was at the opening edge when the previous run stopped. */
   #wasAtEdge = true;
   #hasWarnedOfInline = false;
+  #hasWarnedOfForms = false;
   #hasWarnedOfReplacedList = false;
   #hasWarnedOfMargins = false;
   /** Whether enough rows have been looked at for margins since the element started. */
@@ -345,6 +346,7 @@ export class TurboVirtualListElement extends HTMLElement {
         this.#refreshStarting();
       },
       refreshList: (next) => {
+        this.#warnOfForms(next.children);
         renderer.adoptAttributes(next);
         this.#refresh.receive([...next.children].map((row) => row.outerHTML));
       },
@@ -374,6 +376,7 @@ export class TurboVirtualListElement extends HTMLElement {
     for (const { key, html } of page.rows) {
       const row = parseRow(html);
       if (!row) throw new TypeError(`Row "${key}" has no element`);
+      this.#warnOfForms([row]);
       if (row.id !== key) throw new TypeError(`Row "${key}" has the id "${row.id}"`);
     }
     return page;
@@ -417,6 +420,22 @@ export class TurboVirtualListElement extends HTMLElement {
     console.warn(
       "turbo-virtual-list: no rows are loaded while the element is display: inline; " +
         "give it display: block and a height",
+      this,
+    );
+  }
+
+  /**
+   * A form's controls stand by their names in the place of its own properties and methods,
+   * so with one named `id` or `contains` the row has no key, or a call on it throws. Hence
+   * it is asked before anything is read from a row, and not by a property such as `localName`.
+   */
+  #warnOfForms(rows: Iterable<Element>): void {
+    if (this.#hasWarnedOfForms) return;
+    if (![...rows].some((row) => row instanceof HTMLFormElement)) return;
+    this.#hasWarnedOfForms = true;
+    console.warn(
+      "turbo-virtual-list: a row is a form, which breaks the list when a control in it has a " +
+        "name such as id, contains or matches; put the form inside the row",
       this,
     );
   }
@@ -485,6 +504,7 @@ export class TurboVirtualListElement extends HTMLElement {
       this.querySelector<HTMLTemplateElement>(":scope > template[data-turbo-virtual-placeholder]"),
       () => (this.hasAttribute("announce-position") ? this.#keys.keys.length : null),
     );
+    this.#warnOfForms(list.children);
     if ([...list.children].some((row) => row.id === "" && !renderer.isPlaceholder(row))) {
       throw new TypeError("Every row needs an id");
     }

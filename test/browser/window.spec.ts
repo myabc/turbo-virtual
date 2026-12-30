@@ -408,6 +408,76 @@ test("an inline element that is its own scroller warns once", async ({ page }) =
   expect(warnings[0]).toContain("display: inline");
 });
 
+test("rows that are forms warn once", async ({ page }) => {
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "warning") warnings.push(message.text());
+  });
+  const { list } = await openList(page, { tags: ["div", "form"] });
+  // Past the rows in the markup.
+  await scrollToMiddle(page);
+  await list.evaluate((host) => {
+    host.parentElement!.append(host);
+    console.warn("reconnected");
+  });
+  await expect.poll(() => warnings.at(-1)).toBe("reconnected");
+  // Only ours: Firefox has a warning of its own for a page that scrolls.
+  const ours = warnings.filter((text) => text.startsWith("turbo-virtual-list: "));
+  expect(ours).toHaveLength(1);
+  expect(ours[0]).toContain("form");
+});
+
+test("a row that is a form with a control named id warns", async ({ page }) => {
+  await openList(page, { tags: ["div", "form"] });
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    // Only ours: a browser may have warnings of its own.
+    if (message.text().startsWith("turbo-virtual-list: ")) warnings.push(message.text());
+  });
+  await page.evaluate(() => {
+    const fresh = document.querySelector("#list")!.cloneNode(true) as HTMLElement;
+    fresh.querySelector("#row-2 input")!.setAttribute("name", "id");
+    document.querySelector("#list")!.replaceWith(fresh);
+  });
+  await expect.poll(() => warnings.length).toBe(1);
+  expect(warnings[0]).toContain("form");
+});
+
+test("rows that are forms warn when they are only loaded", async ({ page }) => {
+  await openList(page, { tags: ["div", "form"] });
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    // Only ours: a browser may have warnings of its own.
+    if (message.text().startsWith("turbo-virtual-list: ")) warnings.push(message.text());
+  });
+  await page.evaluate(() => {
+    const fresh = document.querySelector("#list")!.cloneNode(true) as HTMLElement;
+    fresh.querySelector("#rows")!.replaceChildren();
+    document.querySelector("#list")!.replaceWith(fresh);
+  });
+  await expect.poll(() => warnings.length).toBe(1);
+  expect(warnings[0]).toContain("form");
+});
+
+test("rows that are forms warn when a refresh brings them", async ({ page }) => {
+  const { admin, refresh } = await openList(page, { tags: ["div", "form"] });
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    // Only ours: a browser may have warnings of its own.
+    if (message.text().startsWith("turbo-virtual-list: ")) warnings.push(message.text());
+  });
+  // No page arrives, so that only the list of the refresh can tell.
+  await admin("hold");
+  await page.evaluate(() => {
+    const fresh = document.querySelector("#list")!.cloneNode(true) as HTMLElement;
+    fresh.querySelector("#rows")!.replaceChildren();
+    document.querySelector("#list")!.replaceWith(fresh);
+  });
+  await refresh();
+  await expect.poll(() => warnings.length).toBe(1);
+  expect(warnings[0]).toContain("form");
+});
+
 test("rows with a vertical margin warn once", async ({ page }) => {
   const { list } = await openList(page);
   const warnings: string[] = [];

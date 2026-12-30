@@ -271,6 +271,7 @@ Instead of refreshing through Turbo, you can also fetch the new order yourself a
 ## What your application must provide
 
 - **Stable, unique row ids.** The same row keeps its `id` across refreshes. The reader's place cannot be kept without that.
+- **Rows that are not a `form` themselves.** Put the form inside the row. The controls of a form stand by their names in the place of its own properties and methods, so one named `id`, `contains` or `matches` breaks the list. When a row is a form, the element warns once on the console.
 - **Rows without vertical margins.** Use padding or borders for the space between rows. The element uses the top margin of rows, and the vertical padding and `min-height` of the list, for the space of rows that are not in the DOM.
 - **A scroller with a limited height**, such as the CSS above. The element is `display: inline` until your CSS says otherwise. As its own scroller it then has no height and counts as hidden: only the rows in the markup show, no others are loaded, and a warning on the console says so. Give it `display: block` with an outer scroller too.
 - **List semantics.** The element adds no roles. Keep `role="list"` on a list styled with `list-style: none`.
