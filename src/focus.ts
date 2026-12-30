@@ -19,7 +19,7 @@ export interface FocusRecord {
 
 /** The focused element, when it is in a row of `list`. */
 export function captureFocus(list: HTMLElement): FocusRecord | null {
-  const element = document.activeElement;
+  const element = list.ownerDocument.activeElement;
   const row = element && rowOf(list, element);
   if (!element || !row) return null;
   // Any element, as the one with focus need not be among them.
@@ -34,6 +34,7 @@ export function captureFocus(list: HTMLElement): FocusRecord | null {
  * focused, or the first element in it that takes focus when the row cannot.
  */
 export function restoreFocus(row: HTMLElement, record: FocusRecord, sameRow: boolean): void {
+  const doc = row.ownerDocument;
   if (sameRow) {
     const targets = focusTargets(row);
     const { element, nth } = record;
@@ -41,10 +42,10 @@ export function restoreFocus(row: HTMLElement, record: FocusRecord, sameRow: boo
     const sameId = targets.find((target) => element.id !== "" && target.id === element.id);
     // What had focus, or what is in its place. If that no longer takes focus, as a button
     // that is now disabled, then the row or the first element in it that does.
-    focusFirst([...new Set([kept ?? sameId ?? targets[nth] ?? row, ...targets])]);
-  } else if (document.activeElement === record.element) {
+    focusFirst(doc, [...new Set([kept ?? sameId ?? targets[nth] ?? row, ...targets])]);
+  } else if (doc.activeElement === record.element) {
     // Focus has left the list with its row, and stays there unless this row can hold it.
-    focusFirst([row]);
+    focusFirst(doc, [row]);
   } else {
     focusRow(row);
   }
@@ -52,7 +53,7 @@ export function restoreFocus(row: HTMLElement, record: FocusRecord, sameRow: boo
 
 /** Focuses `row`, or the first element in it that takes focus when it cannot, without scrolling. */
 export function focusRow(row: HTMLElement): void {
-  focusFirst(focusTargets(row));
+  focusFirst(row.ownerDocument, focusTargets(row));
 }
 
 /**
@@ -60,14 +61,14 @@ export function focusRow(row: HTMLElement): void {
  * everything that keeps an element from it: `disabled`, `inert`, `display: none`, a
  * hidden input.
  */
-function focusFirst(targets: readonly Focusable[]): void {
+function focusFirst(doc: Document, targets: readonly Focusable[]): void {
   for (const target of targets) {
-    if (document.activeElement === target) {
+    if (doc.activeElement === target) {
       // Nothing to try on one that is losing focus.
       if (isLosingFocus(target)) continue;
       return;
     }
-    if (takesFocus(target)) return;
+    if (takesFocus(doc, target)) return;
   }
 }
 
@@ -90,8 +91,8 @@ function isLosingFocus(element: Element): boolean {
  * Tries to focus `target`, and answers whether it got focus, also when a listener has
  * passed focus on since, or given it back to what had it.
  */
-function takesFocus(target: Focusable): boolean {
-  const before = document.activeElement;
+function takesFocus(doc: Document, target: Focusable): boolean {
+  const before = doc.activeElement;
   let focused = false;
   const note = () => {
     focused = true;
@@ -111,7 +112,7 @@ function takesFocus(target: Focusable): boolean {
   }
   // A document that has no focus itself moves it without an event. A listener cannot
   // have given it back then.
-  return focused || document.activeElement !== before;
+  return focused || doc.activeElement !== before;
 }
 
 /** The row of `list` that `node` is in, or is. */

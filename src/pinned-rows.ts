@@ -178,7 +178,7 @@ export class PinnedRows {
     const result = update();
     if (!record || !result) return result;
     // Elsewhere by now: a listener has moved it, and there it stays.
-    if (hasMovedOn(record)) return result;
+    if (hasMovedOn(this.#list.ownerDocument, record)) return result;
     const row = result.rows.get(record.key);
     if (row && !this.#options.isPlaceholder(row)) restoreFocus(row, record, true);
     return result;
@@ -218,7 +218,7 @@ export class PinnedRows {
     const { isPlaceholder, isUnavailable, onChange } = this.#options;
     const { key, record } = this.#focus;
     const row = rows.get(key);
-    const movedOn = hasMovedOn(record);
+    const movedOn = hasMovedOn(this.#list.ownerDocument, record);
     if (!movedOn && !row) {
       if (this.#held === key) return;
       this.#held = key;
@@ -242,9 +242,12 @@ export class PinnedRows {
 }
 
 /** Whether focus is on something other than what `record` was taken from, and not lost. */
-function hasMovedOn(record: FocusRecord): boolean {
-  const active = document.activeElement;
-  return active !== null && active !== document.body && active !== record.element;
+function hasMovedOn(doc: Document, record: FocusRecord): boolean {
+  // The frame can be left with only its body active when focus went to the parent.
+  const frame = doc.defaultView?.frameElement;
+  if (frame && !doc.hasFocus() && frame.ownerDocument.activeElement !== frame) return true;
+  const active = doc.activeElement;
+  return active !== null && active !== doc.body && active !== record.element;
 }
 
 /** Keys of the rows of `list` that match `selector`. */

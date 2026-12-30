@@ -192,6 +192,76 @@ test("without Turbo, a row with focus on a control inside stays as it is", async
   await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 1");
 });
 
+async function openAdoptedList(page: Page) {
+  const { admin, list } = await openWithoutTurbo(page);
+  await list.evaluate((host) => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    host.style.cssText = "display: block; height: 300px; overflow: auto";
+    frame.contentDocument!.body.append(host);
+  });
+  const frame = page.frameLocator("iframe");
+  return {
+    admin,
+    list: frame.locator("#list"),
+    editor: frame.locator("#row-3"),
+    neighbor: frame.locator("#row-4"),
+  };
+}
+
+for (const moveFocus of [false, true]) {
+  const where = moveFocus ? "in the parent page" : "on the next row";
+  test(`without Turbo, an adopted list leaves focus ${where} after removal`, async ({ page }) => {
+    const { admin, list, editor, neighbor } = await openAdoptedList(page);
+    const input = editor.locator("input");
+    await input.focus();
+    await expect(input).toBeFocused();
+    const { keys, version } = await admin("remove", { id: "row-3" });
+    await list.evaluate(
+      (host, { keys, version, moveFocus }) => {
+        host.setAttribute("keys", keys);
+        host.setAttribute("version", version);
+        // Leave the frame after focus was recorded but before the queued render.
+        if (moveFocus) {
+          const button = parent.document.body.appendChild(parent.document.createElement("button"));
+          button.id = "outside";
+          button.focus();
+        }
+      },
+      { keys: keys.join(" "), version, moveFocus },
+    );
+    await expect(editor).not.toBeAttached();
+    await expect(moveFocus ? page.locator("#outside") : neighbor).toBeFocused();
+  });
+}
+
+for (const field of ["input", "editable row"] as const) {
+  test(`without Turbo, an adopted list keeps the draft in an ${field}`, async ({ page }) => {
+    const { admin, list, editor, neighbor } = await openAdoptedList(page);
+    if (field === "editable row") {
+      await editor.evaluate((row) => row.setAttribute("contenteditable", ""));
+    }
+    const target = field === "input" ? editor.locator("input") : editor;
+    await target.fill("draft");
+    await expect(target).toBeFocused();
+    await admin("bump", { id: "row-3" });
+    await admin("bump", { id: "row-4" });
+    await list.evaluate((element: TurboVirtualListElement) => element.invalidate());
+    await expect(neighbor.locator(".t")).toHaveText("cards row-4 rev 1");
+    await expect(target).toBeFocused();
+    if (field === "input") {
+      await expect(target).toHaveValue("draft");
+      // Shift+Tab can put focus on the row while the update is waiting.
+      await editor.focus();
+      await expect(editor).toBeFocused();
+      await list.evaluate((element: TurboVirtualListElement) => element.retry());
+      await expect(target).toHaveValue("draft");
+    } else await expect(editor).toHaveText("draft");
+    await neighbor.focus();
+    await expect(neighbor).toBeFocused();
+    await expect(editor.locator(".t")).toHaveText("cards row-3 rev 1");
+  });
+}
+
 /**
  * Has row-900 miss an update, as an input in it has focus. It is pinned with or without
  * focus, as is row-902, so that focus leaving it changes no pinned rows.

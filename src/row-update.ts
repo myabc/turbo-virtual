@@ -41,7 +41,7 @@ export function mayUpdate(row: HTMLElement): boolean {
   if (row.hasAttribute(PINNED)) return false;
   if (!focusHoldsUpdates()) return true;
   // Its children are replaced: what has focus among them, or what is typed into the row.
-  const active = document.activeElement;
+  const active = row.ownerDocument.activeElement;
   return active === row ? !isField(row) : !row.contains(active);
 }
 
