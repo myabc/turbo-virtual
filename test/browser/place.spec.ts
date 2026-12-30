@@ -519,6 +519,32 @@ test("a reveal from a keydown listener resolves null at the next key", async ({ 
   await admin("release");
 });
 
+test("a key in the document that adopted the list cancels a reveal", async ({ page }) => {
+  const { list, admin } = await openList(page, { turbo: false });
+  await admin("hold");
+  await list.evaluate((host: TurboVirtualListElement) => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    host.style.cssText = "display: block; height: 300px; overflow: auto";
+    host.tabIndex = -1;
+    frame.contentDocument!.body.append(host);
+    host.focus();
+    // The original page has been open a minute longer than the frame.
+    const now = performance.now.bind(performance);
+    performance.now = () => now() + 60_000;
+    window.revealed = host.reveal("row-900").then((row) => [row?.id ?? null]);
+  });
+  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+  const result = () =>
+    page.evaluate(() => Promise.race([window.revealed, Promise.resolve("pending" as const)]));
+  try {
+    expect(await result()).toBe("pending");
+    await page.keyboard.press("Shift");
+    await expect.poll(result).toEqual([null]);
+  } finally {
+    await admin("release");
+  }
+});
+
 const endings: Record<string, (host: TurboVirtualListElement) => void> = {
   "the list disconnects": (host) => host.remove(),
   "src changes": (host) => host.setAttribute("src", `${host.getAttribute("src")}&other=1`),
