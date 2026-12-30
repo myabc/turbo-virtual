@@ -34,6 +34,8 @@ export class PinnedRows {
    * until focus next enters the list. Counts from the next update.
    */
   #held: string | null = null;
+  /** A row whose children could not be replaced because one of them had focus. */
+  #deferred: string | null = null;
   /** Carried over a refresh, and still to be placed when its row has yet to load. */
   #focus: PendingFocus | null = null;
 
@@ -50,7 +52,7 @@ export class PinnedRows {
 
   /** Whether the row `key` is held, and so has to be left as it is. */
   isHeld(key: string): boolean {
-    return key === this.#held;
+    return key === this.#held || key === this.#deferred;
   }
 
   /** Works the pinned rows out from the DOM. Answers whether they have changed. */
@@ -111,6 +113,12 @@ export class PinnedRows {
    */
   updating<T extends { rows: ReadonlyMap<string, HTMLElement> }>(update: () => T): T {
     const captured = captureFocus(this.#list);
+    // Without a morph, an update that waited for a control must keep waiting while
+    // its row has focus. The control may already be gone by the time focus arrives.
+    if (!captured || !focusHoldsUpdates()) this.#deferred = null;
+    else if (captured.element.parentElement !== this.#list) this.#deferred = captured.key;
+    else if (captured.key !== this.#deferred) this.#deferred = null;
+
     // Focus has gone elsewhere in the list: what a refresh carries is no longer wanted,
     // and this pass can take the focus there is. Gone out of the list, `afterRender` sees to it.
     if (captured && captured.element !== this.#focus?.record.element) {
