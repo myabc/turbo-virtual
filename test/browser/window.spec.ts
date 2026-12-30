@@ -890,3 +890,37 @@ test("a list that is removed by its first render leaves no observer", async ({ p
   });
   expect(after).toEqual({ hasLeft: true, observers: 0 });
 });
+
+for (const change of ["removes", "moves"] as const) {
+  test(`a reveal ends when a row ${change} the list as it catches up`, async ({ page }) => {
+    const { list, row } = await openList(page, {
+      tags: ["div", "leaving-row"],
+      pageSize: 64,
+      scroller: "shared",
+    });
+    await page.addStyleTag({ content: "leaving-row { display: block; height: 88px }" });
+    await expect(row("row-1")).toHaveAttribute("data-index", "0");
+    const answer = await list.evaluate(async (host: TurboVirtualListElement, change) => {
+      let isArmed = false;
+      customElements.define(
+        "leaving-row",
+        class extends HTMLElement {
+          connectedCallback() {
+            if (!isArmed) return;
+            isArmed = false;
+            if (change === "moves") host.parentElement!.insertBefore(host, host.nextSibling);
+            else host.remove();
+          }
+        },
+      );
+      // Its scroll event is still to come, so the reveal is what renders for it.
+      document.getElementById("scroller")!.scrollTop += 1500;
+      isArmed = true;
+      const revealed = host.reveal("row-1").then((row) => row?.id ?? null);
+      const hasLeft = !isArmed;
+      const tooLong = new Promise((resolve) => setTimeout(() => resolve("not settled"), 1000));
+      return { hasLeft, row: await Promise.race([revealed, tooLong]) };
+    }, change);
+    expect(answer).toEqual({ hasLeft: true, row: null });
+  });
+}

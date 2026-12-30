@@ -144,6 +144,8 @@ export class ReaderPosition {
   reveal(key: string, options: RevealOptions): Promise<HTMLElement | null> {
     // Or scrolling from before this call would read as the reader taking over.
     this.#window.catchUp();
+    // That can render, and the application then take the list out.
+    if (this.#options.signal.aborted) return Promise.resolve(null);
     this.release();
     const { align = "start", focus = false } = options;
     // The executor runs at once, so the reveal is under way from here on.
