@@ -39,10 +39,8 @@ export interface ReaderPositionOptions {
   isConfirmed: (key: string) => boolean;
   /** Whether a row's content cannot be had, or confirmed. */
   isUnavailable: (key: string) => boolean;
-  /** Whether the order of the list is known to be wrong, so that no row can be confirmed. */
-  isRefuted: () => boolean;
-  /** Whether a refresh is to come that may change that. */
-  isBeingRefreshed: () => boolean;
+  /** Whether a reveal of a row has nothing left to wait for. */
+  isHopeless: (key: string) => boolean;
   /** Focuses a row, for a reveal that asks for it. */
   focusRow: (row: HTMLElement) => void;
   /** Ends all listening. */
@@ -171,10 +169,7 @@ export class ReaderPosition {
 
   /** Ends a reveal that nothing can come of any more. Also for a hidden list, which is not rendered. */
   settleHopeless(): void {
-    if (!this.#reveal) return;
-    const { isUnavailable, isRefuted, isBeingRefreshed } = this.#options;
-    if (isBeingRefreshed()) return;
-    if (isRefuted() || isUnavailable(this.#reveal.key)) this.release();
+    if (this.#reveal && this.#options.isHopeless(this.#reveal.key)) this.release();
   }
 
   /** Brings the reader back to a place, over the next renders. Null leaves them be. */
