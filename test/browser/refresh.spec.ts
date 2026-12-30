@@ -1303,6 +1303,34 @@ test("a list element with an id keeps the place when a row moves to another list
   expect(await settled(page, warnings)).toEqual([]);
 });
 
+for (const by of ["morph", "script"]) {
+  test(`a row moved out of the list by a ${by} is no longer measured`, async ({ page }) => {
+    const markup: Markup = {};
+    await serveMarkup(page, markup);
+    const fixture = await openList(page, { mode: "frame" });
+    await expect(fixture.row("row-4")).toHaveAttribute("data-index", "3");
+    const messages: string[] = [];
+    page.on("console", (message) => messages.push(message.text()));
+
+    if (by === "morph") {
+      await moveRowAway(page, fixture, markup, "row-1");
+    } else {
+      await fixture.row("row-4").evaluate((row) => {
+        document.querySelector("#other")!.append(row);
+        row.removeAttribute("data-index");
+      });
+    }
+
+    // Give the moved row a new size in its new list and wait for ResizeObserver.
+    await page.locator("#other > #row-4").evaluate(async (row) => {
+      row.style.height = "200px";
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+    });
+    expect(messages).toEqual([]);
+  });
+}
+
 test("a list element without an id that a morph replaces warns once", async ({ page }) => {
   const warnings = consoleWarnings(page);
   const markup: Markup = { listId: false };

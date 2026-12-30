@@ -337,7 +337,7 @@ To try a change in a browser, use the [playground](playground/README.md): it run
 
 The version is pinned exactly, and Dependabot leaves it alone, because the element relies on parts of virtual-core that are not documented: `_didMount()`, `_willUpdate()`, `shouldAdjustScrollPositionOnItemSizeChange`, `scrollRect` and `scrollOffset`; that it rebuilds its layout when `getItemKey` or `rangeExtractor` is another function; and when it scrolls by itself, which is after `scrollToIndex` and when a measured row has another height. To raise the version by hand:
 
-1. Read what changed in virtual-core between the two versions, for those parts above all.
+1. Read what changed in virtual-core between the two versions, for those parts above all. Also check the private `observer.unobserve` and `elementsCache`. `RowWindow` uses both to release rows that move to another list while still connected.
 2. Set the exact version, without a caret, in `package.json`, and in the table under [Install](#install). Run `pnpm install`.
 3. Run `pnpm run check`, with the browser tests in all three browsers. `test/browser/place.spec.ts` guards what depends on virtual-core most: reveals, scrolling next to rows that change height, and rows that load above the reader. The unit test in `src/build.test.ts` fails when virtual-core's license no longer matches `THIRD-PARTY-NOTICES.txt`.
 4. Add a changeset, as the update changes the published package.

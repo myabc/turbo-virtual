@@ -206,9 +206,23 @@ export class RowWindow {
       { passive: true, signal },
     );
 
+    // measureElement(null) drops disconnected rows. A row moved to another
+    // list stays connected, but its index and height no longer belong to us.
+    const moves = new MutationObserver((changes) => {
+      if (!changes.some((change) => change.removedNodes.length > 0)) return;
+      for (const [key, row] of virtualizer.elementsCache) {
+        if (row.parentElement === this.#list) continue;
+        // The pinned virtual-core has no public way to unobserve one row.
+        virtualizer["observer"].unobserve(row);
+        virtualizer.elementsCache.delete(key);
+      }
+    });
+    moves.observe(this.#list, { childList: true });
+
     const unmount = virtualizer._didMount();
     const state = { virtualizer, heights, ready: false };
     signal.addEventListener("abort", () => {
+      moves.disconnect();
       unmount();
       this.#state = null;
     });
