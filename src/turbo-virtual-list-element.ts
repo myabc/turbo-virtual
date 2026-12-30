@@ -320,7 +320,8 @@ export class TurboVirtualListElement extends HTMLElement {
         settled: (items, rows) => {
           // Each can have the application take the list out: by its source, or as focus moves.
           this.#pages.want(items.map((item) => item.index));
-          if (signal.aborted) return;
+          // It can also have given up the requests that a reveal waits for, to be made anew.
+          if (signal.aborted || this.#window.rendersAgain) return;
           this.#position.afterRender(rows);
           if (signal.aborted) return;
           this.#pins.afterRender(rows);

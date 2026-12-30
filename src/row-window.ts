@@ -122,6 +122,11 @@ export class RowWindow {
     return this.#scroller.height === 0 || this.#state?.virtualizer.scrollRect?.height === 0;
   }
 
+  /** Whether the render under way is followed by another at once. */
+  get rendersAgain(): boolean {
+    return this.#renderAgain;
+  }
+
   /** Whether someone else has scrolled since this was last settled. */
   get hasMoved(): boolean {
     return Math.abs(this.#scroller.offset - this.#settledAt) > 1;
