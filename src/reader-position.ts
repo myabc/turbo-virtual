@@ -150,7 +150,10 @@ export class ReaderPosition {
     const revealed = new Promise<HTMLElement | null>((resolve) => {
       this.#reveal = { key, align, focus, resolve };
     });
-    this.#revealedAt = performance.now();
+    // The list may have been adopted by a document with a different time origin.
+    const target = this.#scroller.target;
+    const view = "ownerDocument" in target ? target.ownerDocument.defaultView : target;
+    this.#revealedAt = (view ?? window).performance.now();
     this.#pending = { key, offset: 0 };
     this.#scroller.startSeeking(this);
     return revealed;
