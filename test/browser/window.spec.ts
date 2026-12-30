@@ -801,6 +801,47 @@ for (const callback of ["connectedCallback", "disconnectedCallback"] as const) {
   });
 }
 
+for (const change of ["removes", "moves"] as const) {
+  test(`a render ends when a placeholder ${change} the list as it is built`, async ({ page }) => {
+    const { list, row } = await openList(page, {
+      tags: ["div", "leaving-row"],
+      scroller: "shared",
+    });
+    await page.addStyleTag({ content: "leaving-row { display: block; height: 88px }" });
+    await expect(row("row-1")).toHaveAttribute("data-index", "0");
+    const { hasLeft, indexes } = await list.evaluate((host: TurboVirtualListElement, change) => {
+      let isArmed = false;
+      let hasLeft = false;
+      customElements.define(
+        "leaving-row",
+        class extends HTMLElement {
+          static observedAttributes = ["data-turbo-virtual-placeholder"];
+          attributeChangedCallback() {
+            if (!isArmed) return;
+            isArmed = false;
+            hasLeft = true;
+            if (change === "moves") host.parentElement!.insertBefore(host, host.nextSibling);
+            else host.remove();
+          }
+        },
+      );
+      // To rows that are not loaded.
+      document.getElementById("scroller")!.scrollTop = 20_000;
+      isArmed = true;
+      host.retry();
+      const rows = [...host.querySelectorAll("#rows > *")];
+      return { hasLeft, indexes: rows.map((row) => row.getAttribute("data-index")) };
+    }, change);
+    expect(hasLeft).toBe(true);
+    // The placeholder is not in the list, where it would have no index.
+    if (change === "removes") expect(indexes).toEqual([]);
+    else {
+      expect(indexes.length).toBeGreaterThan(5);
+      expect(indexes).toEqual(indexes.map((_, i) => String(Number(indexes[0]) + i)));
+    }
+  });
+}
+
 test("a render ends when a listener removes the list as a row is focused", async ({ page }) => {
   const { list, row } = await openList(page);
   await expect(row("row-1")).toHaveAttribute("data-index", "0");

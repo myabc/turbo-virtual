@@ -112,8 +112,9 @@ export class Renderer {
           this.#html.set(row, row.outerHTML);
         }
       }
-      if (signal.aborted) return null;
       row ??= content === undefined ? this.#buildPlaceholder(item.key) : this.#build(content);
+      // By its update, or as a custom element that has just been built.
+      if (signal.aborted) return null;
 
       // Chromium can scroll to a focused row moved with moveBefore. Leave it in
       // place and put the remaining rows after it, including any that preceded it.
