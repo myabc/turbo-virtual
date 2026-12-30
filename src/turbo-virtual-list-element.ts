@@ -56,7 +56,6 @@ export class TurboVirtualListElement extends HTMLElement {
   #window!: RowWindow;
   #refresh!: Refresh;
   #staleList!: StaleList;
-  #keys = new KeyList();
   /** Aborted by #stop; null while the element leaves its markup alone. */
   #running: AbortController | null = null;
 
@@ -103,7 +102,8 @@ export class TurboVirtualListElement extends HTMLElement {
 
   /** The keys of all rows in list order, mounted or not. A copy, for tests and debugging. */
   get keys(): string[] {
-    return [...this.#keys.keys];
+    // An element that never started has none.
+    return [...(this.#pages?.keys.keys ?? [])];
   }
 
   /**
@@ -135,7 +135,7 @@ export class TurboVirtualListElement extends HTMLElement {
    * 10 s.
    */
   reveal(key: string, options: RevealOptions = {}): Promise<HTMLElement | null> {
-    if (!this.#running || !this.#keys.has(key)) return Promise.resolve(null);
+    if (!this.#running || !this.#pages.keys.has(key)) return Promise.resolve(null);
     const revealed = this.#position.reveal(key, options);
     this.#window.render();
     return revealed;
@@ -229,7 +229,7 @@ export class TurboVirtualListElement extends HTMLElement {
         return;
       }
       this.#pins.selector = attributes.pin;
-      if (this.#refresh.isUnderWay) this.#applyRefresh(attributes);
+      this.#refresh.apply(attributes.keys, attributes.version);
       this.#window.render();
     });
   }
@@ -258,7 +258,6 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#list = list;
     this.#scroller = scroller;
     this.#renderer = renderer;
-    this.#keys = keys;
     this.#pins = new PinnedRows(list, pin, {
       isHidden: () => this.#window.isHidden,
       isPlaceholder: (row) => renderer.isPlaceholder(row),
@@ -291,7 +290,7 @@ export class TurboVirtualListElement extends HTMLElement {
       host: this,
       scroller,
       list,
-      keys: () => this.#keys,
+      keys: () => this.#pages.keys,
       estimate: () => this.#number("estimate", 88),
       opensAtEnd: () => this.#opensAtEnd,
       returnsToStart: this.#returnsToStart,
@@ -332,7 +331,7 @@ export class TurboVirtualListElement extends HTMLElement {
       scroller,
       list,
       opensAtEnd: () => this.#opensAtEnd,
-      indexOf: (key) => this.#keys.indexOf(key),
+      indexOf: (key) => this.#pages.keys.indexOf(key),
       isPlaceholder: (row) => renderer.isPlaceholder(row),
       isLoading: () => this.#pages.loading,
       isConfirmed: (key) => this.#pages.isConfirmed(key),
@@ -342,9 +341,13 @@ export class TurboVirtualListElement extends HTMLElement {
       signal,
     });
     this.#refresh = new Refresh({
+      window: this.#window,
       pages: this.#pages,
       pins: this.#pins,
       position: this.#position,
+      staleList,
+      // A morph of the host has turned it on again.
+      onTakenOver: () => this.#turnOffScrollAnchoring(),
       signal,
     });
     const disconnectTurbo = connectTurbo(this, list, {
@@ -509,7 +512,7 @@ export class TurboVirtualListElement extends HTMLElement {
     const renderer = new Renderer(
       list,
       this.querySelector<HTMLTemplateElement>(":scope > template[data-turbo-virtual-placeholder]"),
-      () => (this.hasAttribute("announce-position") ? this.#keys.keys.length : null),
+      () => (this.hasAttribute("announce-position") ? this.#pages.keys.size : null),
     );
     this.#warnOfForms(list.children);
     if ([...list.children].some((row) => row.id === "" && !renderer.isPlaceholder(row))) {
@@ -543,25 +546,5 @@ export class TurboVirtualListElement extends HTMLElement {
   #number(attribute: string, fallback: number): number {
     const value = Number.parseInt(this.getAttribute(attribute) ?? "", 10);
     return value > 0 ? value : fallback;
-  }
-
-  /** Takes over the server's rows. The caller renders. */
-  #applyRefresh({ keys, version }: { keys: KeyList; version: string }): void {
-    const { signal } = this.#running!;
-    const refresh = this.#refresh;
-    this.#window.changeKeys(() => {
-      // Catching up loads rows, and the application's source can then take the list out.
-      if (signal.aborted) {
-        refresh.abandon();
-        return;
-      }
-      const previous = this.#keys;
-      this.#keys = keys;
-      this.#refresh.apply(keys, previous, version);
-      this.#staleList.refreshed();
-      // A morph of the host has removed it.
-      this.#turnOffScrollAnchoring();
-    });
-    this.#position.approach();
   }
 }

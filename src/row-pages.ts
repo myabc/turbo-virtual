@@ -62,6 +62,11 @@ export class RowPages {
     });
   }
 
+  /** The keys of all rows in list order, as of the last refresh. */
+  get keys(): KeyList {
+    return this.#keys;
+  }
+
   /** Whether any page is on its way. */
   get loading(): boolean {
     return this.#loader.pending > 0;
