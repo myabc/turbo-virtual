@@ -102,10 +102,9 @@ export class PinnedRows {
     const check = () => {
       if (!sameKeys(this.#keys, this.#read())) onChange();
     };
-    // Without a morph, focus alone can have kept a row from its update, also one that
-    // stays pinned.
+    // Focus alone can have held back an update even if the row stays pinned.
     const focusLeftRow = () => {
-      if (focusHoldsUpdates()) onChange();
+      if (focusHoldsUpdates(this.#list.ownerDocument)) onChange();
       else check();
     };
     this.#list.addEventListener(
@@ -160,9 +159,9 @@ export class PinnedRows {
    */
   updating<T extends { rows: ReadonlyMap<string, HTMLElement> } | null>(update: () => T): T {
     const captured = captureFocus(this.#list);
-    // Without a morph, an update that waited for a control must keep waiting while
-    // its row has focus. The control may already be gone by the time focus arrives.
-    if (!captured || !focusHoldsUpdates()) this.#deferred = null;
+    // An update that waited for a control must keep waiting while its row
+    // has focus. The control may already be gone by the time focus arrives.
+    if (!captured || !focusHoldsUpdates(this.#list.ownerDocument)) this.#deferred = null;
     else if (captured.element.parentElement !== this.#list) this.#deferred = captured.key;
     else if (captured.key !== this.#deferred) this.#deferred = null;
 
@@ -245,7 +244,11 @@ export class PinnedRows {
 function hasMovedOn(doc: Document, record: FocusRecord): boolean {
   // The frame can be left with only its body active when focus went to the parent.
   const frame = doc.defaultView?.frameElement;
-  if (frame && !doc.hasFocus() && frame.ownerDocument.activeElement !== frame) return true;
+  if (frame && !doc.hasFocus()) {
+    // A shadow host can stand in for the frame in the parent document.
+    const root = frame.getRootNode();
+    if (!("activeElement" in root) || root.activeElement !== frame) return true;
+  }
   const active = doc.activeElement;
   return active !== null && active !== doc.body && active !== record.element;
 }

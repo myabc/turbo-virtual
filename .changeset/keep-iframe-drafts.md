@@ -2,4 +2,4 @@
 "turbo-virtual": patch
 ---
 
-Without Turbo morphing, a list moved into a same-origin iframe now keeps the draft in a focused input or editable row until focus leaves the row.
+A list moved into a same-origin iframe now keeps drafts in focused inputs and editable rows with or without Turbo. The edited row waits for focus to leave before updating. Other rows still update immediately.
