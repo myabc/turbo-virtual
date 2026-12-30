@@ -1,5 +1,21 @@
 # turbo-virtual
 
+## 0.2.1
+
+### Patch Changes
+
+- [#71](https://github.com/myabc/turbo-virtual/pull/71) [`5e8b63c`](https://github.com/myabc/turbo-virtual/commit/5e8b63c1b2896d7c6e4136056d94e4b765f9bfb7) Thanks [@myabc](https://github.com/myabc)! - Without `Turbo.morphElements`, an update that waited for a focused control now keeps waiting until focus leaves the row, even after Shift+Tab to the row itself.
+
+- [#65](https://github.com/myabc/turbo-virtual/pull/65) [`a89a14c`](https://github.com/myabc/turbo-virtual/commit/a89a14c40b8a2aed5becabebb2f5a73869a32722) Thanks [@Pybsama](https://github.com/Pybsama)! - A list stops measuring a row that Turbo or a script moves to another list. Resizing that row no longer causes a warning about a missing `data-index`.
+
+- [#72](https://github.com/myabc/turbo-virtual/pull/72) [`f094fc6`](https://github.com/myabc/turbo-virtual/commit/f094fc64f3fcbbc490daea4140937716f985a0b7) Thanks [@myabc](https://github.com/myabc)! - After a list moves into a newer document, such as an iframe, a key press or wheel event there can interrupt a pending `reveal()` again.
+
+- [#73](https://github.com/myabc/turbo-virtual/pull/73) [`a6e1413`](https://github.com/myabc/turbo-virtual/commit/a6e141391e1cd9a58cc2b4bcafb141e601ad4b9f) Thanks [@myabc](https://github.com/myabc)! - When a refresh moves a focused row up the list, Chromium now keeps the reader’s place and leaves focus in the moved row.
+
+- [#70](https://github.com/myabc/turbo-virtual/pull/70) [`40dc0e9`](https://github.com/myabc/turbo-virtual/commit/40dc0e9c476734a75b4a1fb913b54715d9055e82) Thanks [@myabc](https://github.com/myabc)! - Removing a list in a `turbo-virtual:stale` listener now stops its automatic refresh. A list removed from a frame no longer refreshes the whole page.
+
+- [#36](https://github.com/myabc/turbo-virtual/pull/36) [`4db7f30`](https://github.com/myabc/turbo-virtual/commit/4db7f30e3ece6759a723606334959bcff91fadc6) Thanks [@imanhaikal](https://github.com/imanhaikal)! - The element warns on the console when a row is itself a `form`, and the README says to put the form inside the row: a control named `id`, `contains` or `matches` stands in the place of the row's own property, which breaks the list.
+
 ## 0.2.0
 
 ### Minor Changes
