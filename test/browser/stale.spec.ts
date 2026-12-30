@@ -360,6 +360,29 @@ test("recover takes effect when a script sets it", async ({ page }) => {
   expect(requests).toEqual(["/"]);
 });
 
+test("a refresh waits for what a stale listener starts as it sets recover", async ({ page }) => {
+  const fixture = await openList(page);
+  await watch(page);
+  const requests = refreshRequests(page);
+  const { held, release } = await holdNext(page, "/other");
+  await fixture.list.evaluate((host) => {
+    host.addEventListener("turbo-virtual:stale", () => {
+      host.setAttribute("recover", "auto");
+      window.Turbo.visit("/other");
+    });
+  });
+  const visits = () => page.evaluate(() => ({ made: window.visits, canceled: window.canceled }));
+  await goStale(page, fixture);
+  expect(await visits()).toEqual({ made: 1, canceled: 0 });
+  await held;
+  release();
+  await expect(page.getByRole("link", { name: "Back to the list" })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.loads)).toBe(1);
+  // Nor does the list, which is gone, refresh the page that has come instead.
+  expect(await visits()).toEqual({ made: 1, canceled: 0 });
+  expect(requests).toEqual(["/other"]);
+});
+
 test("a refresh that had to wait is not made once recover is gone", async ({ page }) => {
   const fixture = await openRecovering(page);
   await watch(page);
