@@ -270,7 +270,8 @@ test("without Turbo, a draft is kept when focus moves onto its row", async ({ pa
   // As Shift+Tab does from the first control of a row that takes focus.
   await row("row-900").evaluate((element) => element.focus({ preventScroll: true }));
   await expect(row("row-900")).toBeFocused();
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  // Render again while the row itself has focus.
+  await fixture.list.evaluate((host: TurboVirtualListElement) => host.retry());
   await expect(input).toHaveValue("draft");
   await expect(row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
   await row("row-902").evaluate((element) => element.focus({ preventScroll: true }));
@@ -296,7 +297,7 @@ test("without Turbo, a draft is kept when a control of its row removes itself", 
   await row("row-900").evaluate((element) => element.focus({ preventScroll: true }));
   await expect(row("row-900")).toBeFocused();
   await expect(button).not.toBeAttached();
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  await fixture.list.evaluate((host: TurboVirtualListElement) => host.retry());
   await expect(input).toHaveValue("draft");
   await expect(row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
 });
