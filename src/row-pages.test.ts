@@ -208,6 +208,136 @@ describe("RowPages", () => {
     expect(pages.isConfirmed("a")).toBe(true);
   });
 
+  type Setup = ReturnType<typeof setup>;
+  const never = () => new Promise<Page>(() => {});
+  /** Has the page of "a" fail, while any other page wanted stays on its way. */
+  const fail = async ({ pages, answer, onChange }: Setup, offsets = [0]) => {
+    onChange.mockClear();
+    answer.mockImplementation(({ offset }) =>
+      offset === 0 ? Promise.reject(new Error()) : never(),
+    );
+    pages.want(offsets);
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalled());
+  };
+  /** A list found stale by a page without "a", and still so after a refresh. */
+  const staleAfterRefresh = async ({ load, refreshUnchanged }: Setup) => {
+    await load(0, page("b", "2"));
+    refreshUnchanged();
+  };
+
+  type Arrange = (list: Setup) => void | Promise<void>;
+  type Prospect = "confirmed" | "hopeless" | "may still come";
+
+  test.each<[row: string, arrange: Arrange, prospect: Prospect]>([
+    ["held, from a page that fits", ({ load }) => load(0, page("ab")), "confirmed"],
+    [
+      // As it is today: https://github.com/myabc/turbo-virtual/issues/46
+      "held, and on its way again after a refresh",
+      async ({ pages, answer, load, refreshUnchanged }) => {
+        await load(0, page("ab"));
+        refreshUnchanged();
+        answer.mockImplementation(never);
+        pages.want([0]);
+      },
+      "confirmed",
+    ],
+    [
+      "held, but its page failed when requested again",
+      async (list) => {
+        await list.load(0, page("ab"));
+        list.refreshUnchanged();
+        await fail(list);
+      },
+      "confirmed",
+    ],
+    ["not held, and never requested", () => {}, "may still come"],
+    ["not held, as its page failed", (list) => fail(list), "hopeless"],
+    ["not held, as its page came without it", ({ load }) => load(0, page("b")), "hopeless"],
+    ["held from a page that did not fit", ({ load }) => load(0, page("ab", "2")), "hopeless"],
+    [
+      "held, but in a list that another page has shown to be stale",
+      async ({ load }) => {
+        await load(0, page("ab"));
+        await load(2, page("cd", "2"));
+      },
+      "hopeless",
+    ],
+    [
+      "on its way, in a list still stale after a refresh",
+      async (list) => {
+        await staleAfterRefresh(list);
+        list.answer.mockImplementation(never);
+        list.pages.want([0]);
+      },
+      "may still come",
+    ],
+    [
+      "failed, in a list still stale after a refresh, with another page on its way",
+      async (list) => {
+        await staleAfterRefresh(list);
+        await fail(list, [0, 2]);
+        expect(list.pages.loading).toBe(true);
+      },
+      "hopeless",
+    ],
+    [
+      "missing from its page, in a list still stale after a refresh, with another page on its way",
+      async (list) => {
+        await staleAfterRefresh(list);
+        list.onChange.mockClear();
+        list.answer.mockImplementation(({ offset }) =>
+          offset === 0 ? Promise.resolve(page("b")) : never(),
+        );
+        list.pages.want([0, 2]);
+        await vi.waitFor(() => expect(list.onChange).toHaveBeenCalled());
+        expect(list.pages.loading).toBe(true);
+        expect(list.pages.isRefuted).toBe(false);
+      },
+      "hopeless",
+    ],
+    ["not on its way, in a list still stale after a refresh", staleAfterRefresh, "hopeless"],
+  ])("tells what a reveal can expect of a row that is %s", async (_name, arrange, prospect) => {
+    const list = setup();
+    await arrange(list);
+    expect(list.pages.isConfirmed("a")).toBe(prospect === "confirmed");
+    expect(list.pages.isHopeless("a", false)).toBe(prospect === "hopeless");
+    expect(list.pages.isHopeless("a", true)).toBe(false);
+  });
+
+  test.each<[when: string, answered: string, isBeingRefreshed: boolean]>([
+    // The refresh decides, whatever the list is like.
+    ["while a refresh is to come", "1", true],
+    // That the list is out of date decides, whatever can be had of the row.
+    ["in a list known to be stale", "2", false],
+  ])("does not keep a row for being asked about %s", async (_name, answered, isBeingRefreshed) => {
+    const keys = Array.from({ length: 26 }, (_, index) => `k${index}`);
+    const rows = keys.map((key) => ({ key, html: `<li id="${key}"></li>` }));
+    const pages = new RowPages({
+      source: {
+        load: async ({ offset }) => ({ rows: rows.slice(offset, offset + 2), version: answered }),
+      },
+      pageSize: 2,
+      keys: new KeyList(keys),
+      version: "1",
+      onChange: vi.fn(),
+      onStale: vi.fn(),
+      onError: vi.fn(),
+    });
+    const load = async (index: number) => {
+      pages.want([index]);
+      await vi.waitFor(() => expect(pages.loading).toBe(false));
+    };
+    // With the page that comes next, as many as are kept beside one mounted row: ten
+    // pages, and that row.
+    pages.opened(rows.slice(0, 19), false);
+    await load(22);
+    expect(pages.isStale).toBe(answered !== "1");
+    expect(pages.isHopeless("k0", isBeingRefreshed)).toBe(!isBeingRefreshed);
+    await load(24);
+    expect(pages.get("k24")).toBeDefined();
+    expect(pages.get("k0")).toBeUndefined();
+  });
+
   test("ignores the invalidation of a row it does not have", () => {
     const { pages, answer } = setup();
     answer.mockReturnValue(new Promise(() => {}));

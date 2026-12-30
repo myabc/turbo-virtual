@@ -1071,6 +1071,32 @@ test("a reveal in a hidden list does not wait for a refresh without end", async 
   await expect(page.locator("#rows > :focus")).toHaveCount(0);
 });
 
+test("a reveal ends with its refresh, also in a list hidden for a while", async ({ page }) => {
+  await page.clock.install();
+  const fixture = await openRecovering(page);
+  const { held, release } = await holdNext(page, "/");
+  await fixture.admin("move", { from: 264, to: 270 });
+  const log = settled(revealLog(page));
+  await held;
+  await hide(page);
+  // What being hidden brings about by itself is over, so nothing else ends the reveal.
+  await page.clock.runFor(1000);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        new ResizeObserver((_entries, observer) => {
+          observer.disconnect();
+          resolve();
+        }).observe(document.body);
+      }),
+  );
+  await page.clock.runFor(1000);
+  expect(log()).toBe("pending");
+  await page.clock.fastForward(PATIENCE);
+  await expect.poll(log).toEqual(["stale", "null"]);
+  release();
+});
+
 test("a reveal in a hidden list that is stale resolves null by default", async ({ page }) => {
   const fixture = await openList(page);
   await watch(page);

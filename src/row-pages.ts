@@ -96,6 +96,16 @@ export class RowPages {
     );
   }
 
+  /**
+   * Whether a reveal of a row has nothing left to wait for, given whether a refresh is to
+   * come. One that is neither this nor confirmed may still come.
+   */
+  isHopeless(key: string, isBeingRefreshed: boolean): boolean {
+    // In this order: to ask whether a row is unavailable counts as use of its HTML, and
+    // so decides which rows are kept.
+    return !isBeingRefreshed && (this.isRefuted || this.unavailable(key));
+  }
+
   /** The HTML of a row, fresh or stale. */
   get(key: string): string | undefined {
     return this.#cache.get(key);

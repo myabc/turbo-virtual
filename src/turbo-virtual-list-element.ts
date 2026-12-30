@@ -333,8 +333,7 @@ export class TurboVirtualListElement extends HTMLElement {
       isLoading: () => this.#pages.loading,
       isConfirmed: (key) => this.#pages.isConfirmed(key),
       isUnavailable: (key) => this.#pages.unavailable(key),
-      isRefuted: () => this.#pages.isRefuted,
-      isBeingRefreshed: () => staleList.isBeingRefreshed,
+      isHopeless: (key) => this.#pages.isHopeless(key, staleList.isBeingRefreshed),
       focusRow: (row) => this.#pins.focus(row),
       signal,
     });
