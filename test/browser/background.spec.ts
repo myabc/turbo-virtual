@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator } from "@playwright/test";
 import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
 import { goTo, openList, setDisplay } from "./helpers.ts";
 
@@ -6,12 +6,14 @@ import { goTo, openList, setDisplay } from "./helpers.ts";
 test.skip(({ browserName }) => browserName !== "chromium");
 test.use({ channel: "chromium" });
 
-async function leavePage(page: Page): Promise<void> {
+async function leavePage(input: Locator): Promise<void> {
+  const page = input.page();
   const other = await page.context().newPage();
   await other.bringToFront();
   const session = await page.context().newCDPSession(page);
   await session.send("Emulation.setFocusEmulationEnabled", { enabled: false });
   await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false);
+  expect(await input.evaluate((field) => field === document.activeElement)).toBe(true);
 }
 
 for (const removePin of [false, true]) {
@@ -25,8 +27,7 @@ for (const removePin of [false, true]) {
     const input = editor.locator("input");
     await input.fill("draft");
 
-    await leavePage(page);
-    expect(await input.evaluate((field) => field === document.activeElement)).toBe(true);
+    await leavePage(input);
 
     if (removePin) {
       await editor.evaluate((element) => element.removeAttribute("data-turbo-virtual-pin"));
@@ -56,8 +57,9 @@ for (const change of ["remove the class", "replace the selector", "focus another
       await list.evaluate((host) => host.setAttribute("pin", ".editing"));
       await editor.evaluate((element) => element.classList.add("editing"));
     }
-    await editor.locator("input").fill("draft");
-    await leavePage(page);
+    const input = editor.locator("input");
+    await input.fill("draft");
+    await leavePage(input);
     if (change === "remove the class")
       await editor.evaluate((element) => element.classList.remove("editing"));
     else if (change === "replace the selector")
@@ -80,10 +82,11 @@ for (const change of ["remove the class", "replace the selector", "focus another
 test("a visible list still updates its editor when the page loses focus", async ({ page }) => {
   const { admin, list, row } = await openList(page);
   const editor = row("row-5");
-  await editor.locator("input").fill("draft");
-  await leavePage(page);
+  const input = editor.locator("input");
+  await input.fill("draft");
+  await leavePage(input);
   await admin("bump", { id: "row-5" });
   await list.evaluate((host: TurboVirtualListElement) => host.invalidate());
   await expect(editor.locator(".t")).toHaveText("cards row-5 rev 1");
-  await expect(editor.locator("input")).toHaveValue("draft");
+  await expect(input).toHaveValue("draft");
 });
