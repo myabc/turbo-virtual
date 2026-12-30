@@ -534,12 +534,15 @@ test("a key in the document that adopted the list cancels a reveal", async ({ pa
     window.revealed = host.reveal("row-900").then((row) => [row?.id ?? null]);
   });
   await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
-  expect(
-    await page.evaluate(() => Promise.race([window.revealed, Promise.resolve("pending")])),
-  ).toBe("pending");
-  await page.keyboard.press("Shift");
-  await admin("release");
-  expect(await revealedDuring(page)).toEqual([null]);
+  const result = () =>
+    page.evaluate(() => Promise.race([window.revealed, Promise.resolve("pending" as const)]));
+  try {
+    expect(await result()).toBe("pending");
+    await page.keyboard.press("Shift");
+    await expect.poll(result).toEqual([null]);
+  } finally {
+    await admin("release");
+  }
 });
 
 const endings: Record<string, (host: TurboVirtualListElement) => void> = {
