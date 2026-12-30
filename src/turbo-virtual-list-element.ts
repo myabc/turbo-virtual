@@ -324,7 +324,10 @@ export class TurboVirtualListElement extends HTMLElement {
         updatePins: () => this.#pins.update(),
         pinnedKeys: () => this.#pins.staysMounted,
         onScroll: (notice) => this.#position.onScroll(notice),
-        onHidden: () => this.#position.settleHopeless(),
+        onHidden: () => {
+          this.#pins.holdWhenHidden();
+          this.#position.settleHopeless();
+        },
       },
     });
     this.#position = new ReaderPosition({

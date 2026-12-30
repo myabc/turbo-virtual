@@ -34,6 +34,8 @@ export class PinnedRows {
    * until focus next enters the list. Counts from the next update.
    */
   #held: string | null = null;
+  /** The pinned row that still had the active element when its document lost focus. */
+  #blurred: { row: HTMLElement; lostSelector: string | null } | null = null;
   /** A row whose children could not be replaced because one of them had focus. */
   #deferred: string | null = null;
   /** Carried over a refresh, and still to be placed when its row has yet to load. */
@@ -57,9 +59,25 @@ export class PinnedRows {
 
   /** Works the pinned rows out from the DOM. Answers whether they have changed. */
   update(): boolean {
+    if (this.#blurred && !this.#blurred.row.contains(this.#list.ownerDocument.activeElement)) {
+      this.#blurred = null;
+    }
     const before = this.#keys;
     this.#keys = this.#read();
     return !sameKeys(before, this.#keys);
+  }
+
+  /** A background document can lose its active element to hiding without another focusout. */
+  holdWhenHidden(): void {
+    if (!this.#blurred) return;
+    const { row, lostSelector } = this.#blurred;
+    this.#blurred = null;
+    if (row.parentElement !== this.#list) return;
+    // :focus-within can stop matching on window blur. Respect a change of selector
+    // or a pin the application removed after that.
+    if (lostSelector !== this.selector && !row.matches(this.selector)) return;
+    const { activeElement, body } = this.#list.ownerDocument;
+    if (activeElement === body || row.contains(activeElement)) this.#held = keyOf(row);
   }
 
   /**
@@ -82,6 +100,7 @@ export class PinnedRows {
     this.#list.addEventListener(
       "focusin",
       ({ target, relatedTarget }) => {
+        this.#blurred = null;
         this.#held = null;
         // Only from another row: within its own, what was typed would be lost to the update.
         // Not known when what had focus is gone. The update then waits for the next render.
@@ -94,7 +113,12 @@ export class PinnedRows {
     this.#list.addEventListener(
       "focusout",
       ({ target, relatedTarget }) => {
-        const key = keyOf(rowOf(this.#list, target as Node) ?? this.#list);
+        const row = rowOf(this.#list, target as Node);
+        const key = keyOf(row ?? this.#list);
+        const doc = this.#list.ownerDocument;
+        if (row && doc.activeElement === target && !doc.hasFocus() && this.#keys.has(key)) {
+          this.#blurred = { row, lostSelector: row.matches(this.selector) ? null : this.selector };
+        }
         if (isHidden() && this.#keys.has(key)) this.#held = key;
         // Focus moving inside the list is judged on arrival: in between, no row has
         // it, and a row that is only passed through would be updated.
