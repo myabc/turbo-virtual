@@ -1,4 +1,4 @@
-# turbo-window
+# turbo-virtual
 
 A custom element (`<turbo-virtual-list>`) that windows the rows of a server-rendered list in normal flow and preserves the reader's place across Turbo morph refreshes.
 
