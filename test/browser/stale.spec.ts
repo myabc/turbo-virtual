@@ -383,6 +383,48 @@ test("a refresh waits for what a stale listener starts as it sets recover", asyn
   expect(requests).toEqual(["/other"]);
 });
 
+for (const isCanceled of [false, true]) {
+  const name = isCanceled ? "was canceled" : "is under way";
+  test(`new keys set by a script end the wait for a refresh that ${name}`, async ({ page }) => {
+    const fixture = await openRecovering(page);
+    await watch(page);
+    const refresh = await holdNext(page, "/");
+    const other = await holdNext(page, "/other");
+    const start = Date.now();
+    const version = await goStale(page, fixture);
+    await refresh.held;
+    if (isCanceled) {
+      await page.evaluate(() => window.Turbo.visit("/other"));
+      await other.held;
+      expect(await page.evaluate(() => window.canceled)).toBe(1);
+    }
+    await fixture.admin("fail", { count: 1000 });
+    const { keys } = await fixture.admin("state");
+    const revealed = await fixture.list.evaluateHandle(
+      (host: TurboVirtualListElement, [keys, version]) => {
+        host.setAttribute("keys", keys);
+        host.setAttribute("version", version);
+        // Undefined until the reveal has ended.
+        const reveal: { result: string | null | undefined } = { result: undefined };
+        // Once the new keys count. Its page fails, so only a refresh could still bring the row.
+        queueMicrotask(async () => {
+          reveal.result = (await host.reveal("row-1200"))?.id ?? null;
+        });
+        return reveal;
+      },
+      [keys.join(" "), version] as const,
+    );
+    await expect
+      .poll(async () => (await seen(page)).filter(({ type }) => type === "turbo-virtual:error"))
+      .toContainEqual(expect.objectContaining({ offset: 1184 }));
+    await expect.poll(() => revealed.evaluate(({ result }) => result)).toBeNull();
+    // Before the list gives up waiting for a refresh, which ends the reveal as well.
+    expect(Date.now() - start).toBeLessThan(10_000);
+    refresh.release();
+    other.release();
+  });
+}
+
 test("a refresh that had to wait is not made once recover is gone", async ({ page }) => {
   const fixture = await openRecovering(page);
   await watch(page);

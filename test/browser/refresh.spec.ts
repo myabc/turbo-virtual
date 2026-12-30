@@ -12,6 +12,7 @@ import {
   openList,
   place,
   refreshRows,
+  rowRequests,
   serveMarkup,
   toEnd,
   wheelAway,
@@ -286,6 +287,112 @@ test("new keys set by a script count as a refresh", async ({ page }) => {
   await expect(fixture.row("row-265")).toHaveAttribute("data-index", "265");
   await expectPlace(page, "row-264", 37);
   await expect(fixture.row("row-265")).toBeFocused();
+});
+
+/** Has a script tell the list of its new order, without any rows. */
+const setKeys = (
+  { list }: Fixture,
+  { keys, version }: { keys: readonly string[]; version: string },
+) =>
+  list.evaluate(
+    (host, [keys, version]) => {
+      host.setAttribute("keys", keys);
+      host.setAttribute("version", version);
+    },
+    [keys.join(" "), version] as const,
+  );
+
+test("rows that came with a refresh do not count for the next one", async ({ page }) => {
+  const fixture = await openList(page);
+  const { admin, row } = fixture;
+  await admin("bump", { id: "row-5" });
+  await fixture.refresh();
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+  await admin("bump", { id: "row-5" });
+  await setKeys(fixture, await admin("move", { from: 1500, to: 1000 }));
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 2");
+});
+
+test("a refresh that cannot be read leaves nothing behind for the next one", async ({ page }) => {
+  const fixture = await openList(page);
+  const { admin, list, row } = fixture;
+  await goTo(page, "row-264", 30);
+  await admin("bump", { id: "row-5" });
+  await page.route(
+    (url) => url.pathname === "/",
+    async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(/ version="[^"]*"/, "");
+      await route.fulfill({ response, body });
+    },
+    { times: 1 },
+  );
+  await page.evaluate(() => window.Turbo.visit(location.href, { action: "replace" }));
+  await expect(list).not.toHaveAttribute("version");
+  await goTo(page, "row-900");
+  await admin("bump", { id: "row-5" });
+  await setKeys(fixture, await admin("move", { from: 1500, to: 10 }));
+  await expect(row("row-900")).toHaveAttribute("data-index", "900");
+  await expectPlace(page, "row-900", 0);
+  await goTo(page, "row-1");
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 2");
+});
+
+test("a new pin does not count as a refresh", async ({ page }) => {
+  const { list, row } = await openList(page);
+  await goTo(page, "row-264");
+  const requests = await rowRequests(page, async () => {
+    await list.evaluate((host) => {
+      document.getElementById("row-270")!.classList.add("kept");
+      host.setAttribute("pin", ".kept");
+    });
+    await list.evaluate((host) => (host.scrollTop = 0));
+    await expect(row("row-1")).toBeInViewport();
+    await expect(row("row-270")).toBeAttached();
+  });
+  expect(requests).toBe(0);
+});
+
+test("the reader who has just come back to the end follows an append", async ({ page }) => {
+  const { admin, list, row } = await openList(page, { kind: "thread", n: 300 });
+  await toEnd(page);
+  await list.evaluate(async (host) => {
+    const scrolled = new Promise((resolve) => {
+      host.addEventListener("scroll", resolve, { once: true });
+    });
+    host.scrollTop -= 200;
+    await scrolled;
+  });
+  const { keys, version } = await admin("append");
+  await list.evaluate(
+    (host, [keys, version]) => {
+      // Its scroll event is still to come.
+      host.scrollTop = host.scrollHeight;
+      host.setAttribute("keys", keys);
+      host.setAttribute("version", version);
+    },
+    [keys.join(" "), version] as const,
+  );
+  await expect(row(keys.at(-1)!)).toBeInViewport();
+  await expect
+    .poll(() => list.evaluate((host) => host.scrollHeight - host.clientHeight - host.scrollTop))
+    .toBeLessThanOrEqual(1);
+});
+
+test("focus that is lost while a refresh is under way is given back", async ({ page }) => {
+  const fixture = await openList(page);
+  await goTo(page, "row-264", 30);
+  await fixture.row("row-265").locator("input").focus();
+  const { keys, version } = await fixture.admin("move", { from: 1500, to: 10 });
+  await fixture.list.evaluate(
+    (host, [keys, version]) => {
+      host.setAttribute("keys", keys);
+      document.getElementById("row-265")!.remove();
+      host.setAttribute("version", version);
+    },
+    [keys.join(" "), version] as const,
+  );
+  await expect(fixture.row("row-265").locator("input")).toBeFocused();
 });
 
 test("rows in view stay mounted when many are added above @pixel-ratio", async ({ page }) => {

@@ -357,6 +357,11 @@ test("the place is tracked while scrolling inside the mounted range", async ({ p
 test("the place is tracked on 1px scrolls", async ({ page }) => {
   const { list } = await openList(page);
   await goTo(page, "row-264", 30);
+  await expect
+    .poll(() =>
+      list.evaluate((host: TurboVirtualListElement) => Math.abs((host.place?.offset ?? 0) - 30)),
+    )
+    .toBeLessThanOrEqual(1);
   const before = await list.evaluate((host: TurboVirtualListElement) => host.place);
   const after = await list.evaluate(async (host: TurboVirtualListElement) => {
     const scrolled = new Promise((resolve) => {
