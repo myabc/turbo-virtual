@@ -10,6 +10,8 @@ export interface RefreshOptions {
   pages: RowPages;
   pins: PinnedRows;
   position: ReaderPosition;
+  /** Aborted when the element stops. */
+  signal: AbortSignal;
 }
 
 /** Takes the list from the server's old rows to its new ones, with the reader left in place. */
@@ -57,11 +59,13 @@ export class Refresh {
 
   /** Takes over the new keys, their version and the rows. The caller renders afterwards. */
   apply(keys: KeyList, previous: KeyList, version: string): void {
-    const { pages, pins, position } = this.#options;
+    const { pages, pins, position, signal } = this.#options;
     const { place = null, focus = null } = this.#before ?? {};
     const rows = this.#rows.map((html) => ({ key: parseRow(html)?.id ?? "", html }));
     pages.refreshed(keys, version, rows);
     this.abandon();
+    // This gives up requests, and the application's source can then take the list out.
+    if (signal.aborted) return;
 
     const placeKey = place && keys.survivor(place.key, previous);
     position.restore(place && placeKey !== null ? { key: placeKey, offset: place.offset } : null);

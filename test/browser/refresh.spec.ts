@@ -395,6 +395,113 @@ test("focus that is lost while a refresh is under way is given back", async ({ p
   await expect(fixture.row("row-265").locator("input")).toBeFocused();
 });
 
+for (const change of ["moves", "removes"] as const) {
+  test(`a refresh ends when the source ${change} the list as it catches up`, async ({ page }) => {
+    const { admin, list } = await openList(page, { scroller: "shared", twin: true });
+    await goTo(page, "row-44");
+    const { keys, version } = await admin("move", { from: 1500, to: 10 });
+    const found = await list.evaluate(
+      (host: TurboVirtualListElement, [change, keys, version]) => {
+        const other = document.getElementById("list-2") as TurboVirtualListElement;
+        const server = host.source!;
+        return new Promise<{ id: string | null; keyThen?: string; keyAfter?: string }>(
+          (resolve) => {
+            let isCatchingUp = false;
+            host.source = {
+              load(request) {
+                if (!isCatchingUp) return server.load(request);
+                isCatchingUp = false;
+                const keyThen = host.keys[10];
+                // In place, which stops the list and starts it anew.
+                if (change === "moves") host.parentElement!.insertBefore(host, host.nextSibling);
+                else host.remove();
+                void other
+                  .reveal("t-row-100")
+                  .then((row) =>
+                    resolve({ id: row?.id ?? null, keyThen, keyAfter: host.keys[10] }),
+                  );
+                return server.load(request);
+              },
+            };
+            // Its scroll event is still to come, so the refresh is what requests the next page.
+            // Not further, as a row that was in view has to be left for a place.
+            document.getElementById("scroller")!.scrollTop += 300;
+            isCatchingUp = true;
+            host.setAttribute("keys", keys);
+            host.setAttribute("version", version);
+          },
+        );
+      },
+      [change, keys.join(" "), version] as const,
+    );
+    // The old key: the source was asked before the new ones counted.
+    // Moved, the list has started anew with the new keys. Removed, it is left as it was.
+    const keyAfter = change === "moves" ? "row-1501" : "row-11";
+    expect(found).toEqual({ id: "t-row-100", keyThen: "row-11", keyAfter });
+  });
+}
+
+test("a list that its source moves as it catches up can be revealed in", async ({ page }) => {
+  const { admin, list } = await openList(page);
+  await goTo(page, "row-44");
+  const { keys, version } = await admin("move", { from: 1500, to: 10 });
+  const found = await list.evaluate(
+    (host: TurboVirtualListElement, [keys, version]) => {
+      const server = host.source!;
+      return new Promise<{ id: string | null; keyThen?: string }>((resolve) => {
+        let isCatchingUp = false;
+        host.source = {
+          load(request) {
+            if (!isCatchingUp) return server.load(request);
+            isCatchingUp = false;
+            const keyThen = host.keys[10];
+            host.parentElement!.insertBefore(host, host.nextSibling);
+            void host.reveal("row-900").then((row) => resolve({ id: row?.id ?? null, keyThen }));
+            return server.load(request);
+          },
+        };
+        host.scrollTop += 300;
+        isCatchingUp = true;
+        host.setAttribute("keys", keys);
+        host.setAttribute("version", version);
+      });
+    },
+    [keys.join(" "), version] as const,
+  );
+  expect(found).toEqual({ id: "row-900", keyThen: "row-11" });
+});
+
+test("a refresh ends when giving up a request takes the list out", async ({ page }) => {
+  const { admin, list } = await openList(page, { scroller: "shared", twin: true });
+  await goTo(page, "row-44", 30);
+  const { keys, version } = await admin("move", { from: 1500, to: 10 });
+  const found = await list.evaluate(
+    (host: TurboVirtualListElement, [keys, version]) => {
+      const other = document.getElementById("list-2") as TurboVirtualListElement;
+      const server = host.source!;
+      return new Promise<string | null>((resolve) => {
+        let isFirst = true;
+        host.source = {
+          load(request) {
+            if (!isFirst) return server.load(request);
+            isFirst = false;
+            request.signal.addEventListener("abort", () => {
+              // In place, which stops the list and starts it anew.
+              host.parentElement!.insertBefore(host, host.nextSibling);
+              void other.reveal("t-row-100").then((row) => resolve(row?.id ?? null));
+            });
+            return new Promise(() => {});
+          },
+        };
+        host.setAttribute("keys", keys);
+        host.setAttribute("version", version);
+      });
+    },
+    [keys.join(" "), version] as const,
+  );
+  expect(found).toBe("t-row-100");
+});
+
 test("rows in view stay mounted when many are added above @pixel-ratio", async ({ page }) => {
   const fixture = await setUp(page, {});
   for (let n = 0; n < 60; n++) await fixture.admin("prepend");

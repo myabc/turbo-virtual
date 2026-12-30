@@ -341,7 +341,12 @@ export class TurboVirtualListElement extends HTMLElement {
       focusRow: (row) => this.#pins.focus(row),
       signal,
     });
-    this.#refresh = new Refresh({ pages: this.#pages, pins: this.#pins, position: this.#position });
+    this.#refresh = new Refresh({
+      pages: this.#pages,
+      pins: this.#pins,
+      position: this.#position,
+      signal,
+    });
     const disconnectTurbo = connectTurbo(this, list, {
       refreshStarting: () => {
         this.#isMorphed = true;
@@ -542,7 +547,14 @@ export class TurboVirtualListElement extends HTMLElement {
 
   /** Takes over the server's rows. The caller renders. */
   #applyRefresh({ keys, version }: { keys: KeyList; version: string }): void {
+    const { signal } = this.#running!;
+    const refresh = this.#refresh;
     this.#window.changeKeys(() => {
+      // Catching up loads rows, and the application's source can then take the list out.
+      if (signal.aborted) {
+        refresh.abandon();
+        return;
+      }
       const previous = this.#keys;
       this.#keys = keys;
       this.#refresh.apply(keys, previous, version);
