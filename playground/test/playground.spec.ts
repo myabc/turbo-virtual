@@ -765,10 +765,19 @@ test("the view stays put when a focused row moves up", async ({ page, request })
   await expect(row).toHaveAttribute("data-index", "6763");
   await expectLoadedAround(page.locator("#msg_8763"));
   await expectPlace(page, "msg_8763", 30);
-  const indices = await page
+  const { keys } = await order(request);
+  const mounted = await page
     .locator("#rows > *")
-    .evaluateAll((rows) => rows.map((element) => Number(element.getAttribute("data-index"))));
-  expect(indices).toEqual(indices.toSorted((a, b) => a - b));
+    .evaluateAll((rows) =>
+      rows.map((element) => ({ id: element.id, index: element.getAttribute("data-index") })),
+    );
+  let previous = -1;
+  for (const { id, index } of mounted) {
+    const position = keys.indexOf(id);
+    expect(position, id).toBeGreaterThan(previous);
+    expect(index, id).toBe(String(position));
+    previous = position;
+  }
   await expect(note).toBeFocused();
 });
 
