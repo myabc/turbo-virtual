@@ -301,7 +301,7 @@ export class TurboVirtualListElement extends HTMLElement {
               total,
               margin,
               (key) => this.#pages.get(key),
-              (key) => this.#pins.staysAsIs(key),
+              (key) => this.#pins.isHeld(key),
             ),
           );
           this.#pages.evicted(removed);

@@ -1,4 +1,4 @@
-import { updateRow } from "./row-update.ts";
+import { mayUpdate, updateRow } from "./row-update.ts";
 
 /** A row to mount and its position, in px from the top of the scroller's content. */
 export interface RenderItem {
@@ -68,14 +68,14 @@ export class Renderer {
    * @param total - Height of the whole list.
    * @param margin - The list's offset inside the scroller.
    * @param html - Answers a row's HTML, or undefined to show a placeholder.
-   * @param skipUpdate - Answers true for rows whose content must be left alone.
+   * @param isHeld - Answers true for a row that is held, and so has to be left as it is.
    */
   render(
     items: readonly RenderItem[],
     total: number,
     margin: number,
     html: (key: string) => string | undefined,
-    skipUpdate: (key: string) => boolean = () => false,
+    isHeld: (key: string) => boolean,
   ): RenderResult {
     const { style } = this.#list;
     // First, so that the scroll position is not clamped while rows change.
@@ -94,7 +94,7 @@ export class Renderer {
           if (cursor === row) cursor = row.nextElementSibling;
           row.remove();
           row = undefined;
-        } else if (!skipUpdate(item.key)) {
+        } else if (!isHeld(item.key) && mayUpdate(row)) {
           const updated = this.#update(row, content);
           if (cursor === row) cursor = updated;
           row = updated;

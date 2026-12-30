@@ -4,13 +4,16 @@ import { type PageTurbo, pageTurbo } from "./page-turbo.ts";
 /** With options that Turbo hands on to Idiomorph, and that its types do not declare. */
 type IdiomorphOptions = MorphOptions & { ignoreActiveValue: boolean; restoreFocus: boolean };
 
+// What an application puts on a row that is to be left as it is.
+const PINNED = "data-turbo-virtual-pin";
+
 /** What holds something a reader enters. The value of an input that is a button is its label. */
 const FIELD =
   "input:not([type=submit], [type=button], [type=reset], [type=image]), " +
   'textarea, select, [contenteditable]:not([contenteditable="false" i])';
 
 /** Whether `element` holds something a reader enters. */
-export function isField(element: Element | null): boolean {
+function isField(element: Element | null): boolean {
   // By the prototype: a form can have a control of this name.
   return element !== null && Element.prototype.matches.call(element, FIELD);
 }
@@ -27,6 +30,19 @@ function hasMorph(turbo: PageTurbo | undefined): turbo is TurboGlobal {
  */
 export function focusHoldsUpdates(): boolean {
   return !hasMorph(pageTurbo());
+}
+
+/**
+ * Whether `row` may take new content, as of now: not one that the application pinned, nor
+ * one whose update would replace what has focus. Focus alone keeps a row mounted, and no
+ * more: what a reader enters is kept by the update itself.
+ */
+export function mayUpdate(row: HTMLElement): boolean {
+  if (row.hasAttribute(PINNED)) return false;
+  if (!focusHoldsUpdates()) return true;
+  // Its children are replaced: what has focus among them, or what is typed into the row.
+  const active = document.activeElement;
+  return active === row ? !isField(row) : !row.contains(active);
 }
 
 /**
