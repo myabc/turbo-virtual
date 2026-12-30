@@ -6,17 +6,6 @@ const FOCUSABLE =
   "a[href], area[href], button, input, select, textarea, summary, iframe, " +
   "audio[controls], video[controls], [contenteditable], [tabindex]";
 
-/** What holds something a reader enters. The value of an input that is a button is its label. */
-export const FIELD =
-  "input:not([type=submit], [type=button], [type=reset], [type=image]), " +
-  'textarea, select, [contenteditable]:not([contenteditable="false" i])';
-
-/** Whether `element` holds something a reader enters. */
-export function isField(element: Element | null): boolean {
-  // By the prototype: a form can have a control of this name.
-  return element !== null && Element.prototype.matches.call(element, FIELD);
-}
-
 /** What has a `focus` method: an HTML, SVG or MathML element. */
 type Focusable = Element & HTMLOrSVGElement;
 
