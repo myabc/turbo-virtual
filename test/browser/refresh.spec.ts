@@ -1016,6 +1016,30 @@ test("without a morph, a row with focus inside it waits for its new content", as
   await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
 });
 
+test("a morph that comes back is used again", async ({ page }) => {
+  const { admin, list, row } = await openList(page);
+  const turbo = await page.evaluateHandle(() => {
+    const turbo = window.Turbo;
+    Object.assign(window, { Turbo: { ...turbo, morphElements: undefined } });
+    return turbo;
+  });
+  const button = row("row-5").locator("button");
+  await button.focus();
+  await button.evaluate((element) => Object.assign(element, { original: true }));
+  await admin("bump", { id: "row-5" });
+  await admin("bump", { id: "row-6" });
+  await list.evaluate((host: TurboVirtualListElement) => host.invalidate());
+  // An update without a morph has taken place, and the row with focus inside it waits.
+  await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 1");
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 0");
+
+  await turbo.evaluate((turbo) => Object.assign(window, { Turbo: turbo }));
+  await list.evaluate((host: TurboVirtualListElement) => host.invalidate());
+  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
+  await expect(button).toBeFocused();
+  expect(await button.evaluate((element) => "original" in element)).toBe(true);
+});
+
 const lostControls = [
   ["disabled", "kept"],
   ['style="visibility: hidden"', "kept"],

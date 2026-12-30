@@ -5,9 +5,11 @@ import {
   type Fixture,
   goTo,
   type ListOptions,
+  type Markup,
   mountedKeys,
   openList,
   rowRequests,
+  serveMarkup,
   showRow,
 } from "./helpers.ts";
 
@@ -151,6 +153,26 @@ test("without Turbo, a row that has focus takes its new content", async ({ page 
   await expect(fixture.row("row-900")).toBeFocused();
 });
 
+test("without Turbo, a row whose new HTML has another tag keeps its element", async ({ page }) => {
+  const markup: Markup = {};
+  await serveMarkup(page, markup);
+  const fixture = await openWithoutTurbo(page);
+  await goTo(page, "row-900");
+  await fixture.row("row-900").evaluate((row) => row.setAttribute("data-tagged", ""));
+  markup.rowTag = ["row-900", "div"];
+  await fixture.admin("bump", { id: "row-900" });
+  const withTag = page.waitForResponse(
+    async (response) =>
+      new URL(response.url()).pathname === "/rows" &&
+      (await response.text()).includes('<div id="row-900"'),
+  );
+  await fixture.list.evaluate((host: TurboVirtualListElement) => host.invalidate("row-900"));
+  await withTag;
+  await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 1");
+  await expect(page.locator("#rows > #row-900")).toHaveCount(1);
+  await expect(page.locator("#rows > li#row-900")).toHaveAttribute("data-tagged");
+});
+
 test("without Turbo, a row with focus on a control inside stays as it is", async ({ page }) => {
   const fixture = await openWithoutTurbo(page);
   await goTo(page, "row-900");
@@ -210,6 +232,21 @@ for (const [where, target] of [
     await expect(page.locator(target)).toBeFocused();
   });
 }
+
+test("a row that stays pinned catches up when the morph has gone since the start", async ({
+  page,
+}) => {
+  const fixture = await openList(page);
+  await page.evaluate(() => {
+    Object.assign(window, { Turbo: { ...window.Turbo, morphElements: undefined } });
+  });
+  await missUpdate(page, fixture);
+  await fixture
+    .row("row-902")
+    .evaluate((element: HTMLElement) => element.focus({ preventScroll: true }));
+  await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 1");
+  await expect(fixture.row("row-902")).toBeFocused();
+});
 
 test("without Turbo, a draft is kept when focus moves within its row", async ({ page }) => {
   const fixture = await openWithoutTurbo(page);
