@@ -14,29 +14,39 @@ async function leavePage(page: Page): Promise<void> {
   await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false);
 }
 
-test("a hidden list keeps its pinned editor without another focusout", async ({ page }) => {
-  const { admin, list, row } = await openList(page);
-  await goTo(page, "row-264", 30);
-  const input = row("row-265").locator("input");
-  await input.fill("draft");
+for (const removePin of [false, true]) {
+  const when = removePin ? "after the explicit pin is removed" : "without another focusout";
+  test(`a hidden list keeps its pinned editor ${when}`, async ({ page }) => {
+    const { admin, list, row } = await openList(page);
+    await goTo(page, "row-264", 30);
+    const editor = row("row-265");
+    if (removePin)
+      await editor.evaluate((element) => element.setAttribute("data-turbo-virtual-pin", ""));
+    const input = editor.locator("input");
+    await input.fill("draft");
 
-  await leavePage(page);
-  expect(await input.evaluate((field) => field === document.activeElement)).toBe(true);
+    await leavePage(page);
+    expect(await input.evaluate((field) => field === document.activeElement)).toBe(true);
 
-  await setDisplay(page, "none");
-  await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
-  await admin("bump", { id: "row-265" });
-  await admin("bump", { id: "row-266" });
-  await setDisplay(page, "");
-  await list.evaluate((host: TurboVirtualListElement) => host.invalidate());
-  await page.bringToFront();
-  await expect(row("row-266").locator(".t")).toHaveText("cards row-266 rev 1");
-  await expect(input).toHaveValue("draft");
-  await expect(row("row-265").locator(".t")).toHaveText("cards row-265 rev 0");
+    if (removePin) {
+      await editor.evaluate((element) => element.removeAttribute("data-turbo-virtual-pin"));
+      expect(await input.evaluate((field) => field === document.activeElement)).toBe(true);
+    }
+    await setDisplay(page, "none");
+    await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
+    await admin("bump", { id: "row-265" });
+    await admin("bump", { id: "row-266" });
+    await setDisplay(page, "");
+    await list.evaluate((host: TurboVirtualListElement) => host.invalidate());
+    await page.bringToFront();
+    await expect(row("row-266").locator(".t")).toHaveText("cards row-266 rev 1");
+    await expect(input).toHaveValue("draft");
+    await expect(editor.locator(".t")).toHaveText("cards row-265 rev 0");
 
-  await row("row-266").locator("input").focus();
-  await expect(row("row-265").locator(".t")).toHaveText("cards row-265 rev 1");
-});
+    await row("row-266").locator("input").focus();
+    await expect(editor.locator(".t")).toHaveText("cards row-265 rev 1");
+  });
+}
 
 for (const change of ["remove the class", "replace the selector", "focus another row"] as const) {
   test(`an editor can update if scripts ${change} before hiding the list`, async ({ page }) => {

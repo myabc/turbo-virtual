@@ -2,6 +2,8 @@ import { captureFocus, type FocusRecord, focusRow, restoreFocus, rowOf } from ".
 import { keyOf } from "./renderer.ts";
 import { focusHoldsUpdates } from "./row-update.ts";
 
+export const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
+
 /** What {@link PinnedRows} needs to know of the list. */
 export interface PinnedRowsOptions {
   /** Whether the list is not being shown. */
@@ -35,7 +37,7 @@ export class PinnedRows {
    */
   #held: string | null = null;
   /** The pinned row that still had the active element when its document lost focus. */
-  #blurred: { row: HTMLElement; lostSelector: string | null } | null = null;
+  #blurred: { row: HTMLElement; focusSelector: string | null } | null = null;
   /** A row whose children could not be replaced because one of them had focus. */
   #deferred: string | null = null;
   /** Carried over a refresh, and still to be placed when its row has yet to load. */
@@ -70,12 +72,12 @@ export class PinnedRows {
   /** A background document can lose its active element to hiding without another focusout. */
   holdWhenHidden(): void {
     if (!this.#blurred) return;
-    const { row, lostSelector } = this.#blurred;
+    const { row, focusSelector } = this.#blurred;
     this.#blurred = null;
     if (row.parentElement !== this.#list) return;
-    // :focus-within can stop matching on window blur. Respect a change of selector
-    // or a pin the application removed after that.
-    if (lostSelector !== this.selector && !row.matches(this.selector)) return;
+    // A custom selector that stopped matching at blur can have other conditions
+    // we can no longer check separately, as in .editing:focus-within.
+    if (focusSelector !== this.selector && !row.matches(this.selector)) return;
     const { activeElement, body } = this.#list.ownerDocument;
     if (activeElement === body || row.contains(activeElement)) this.#held = keyOf(row);
   }
@@ -117,7 +119,10 @@ export class PinnedRows {
         const key = keyOf(row ?? this.#list);
         const doc = this.#list.ownerDocument;
         if (row && doc.activeElement === target && !doc.hasFocus() && this.#keys.has(key)) {
-          this.#blurred = { row, lostSelector: row.matches(this.selector) ? null : this.selector };
+          // The default pins on focus even when an explicit pin masks the loss of
+          // :focus-within at window blur. For a custom selector, infer it from the loss.
+          const pinsOnFocus = this.selector === DEFAULT_PIN || !row.matches(this.selector);
+          this.#blurred = { row, focusSelector: pinsOnFocus ? this.selector : null };
         }
         if (isHidden() && this.#keys.has(key)) this.#held = key;
         // Focus moving inside the list is judged on arrival: in between, no row has
