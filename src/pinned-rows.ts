@@ -155,9 +155,10 @@ export class PinnedRows {
 
   /**
    * Runs the pass that updates the rows, and puts focus back in its row when the pass
-   * took it: by removing what had it, or by leaving it unable to keep focus.
+   * took it: by removing what had it, or by leaving it unable to keep focus. Not after a
+   * pass that answers null, as it was not finished.
    */
-  updating<T extends { rows: ReadonlyMap<string, HTMLElement> }>(update: () => T): T {
+  updating<T extends { rows: ReadonlyMap<string, HTMLElement> } | null>(update: () => T): T {
     const captured = captureFocus(this.#list);
     // Without a morph, an update that waited for a control must keep waiting while
     // its row has focus. The control may already be gone by the time focus arrives.
@@ -175,7 +176,7 @@ export class PinnedRows {
     // Focus that a refresh carries is brought back after the render, by `afterRender`.
     const record = this.#focus ? null : captured;
     const result = update();
-    if (!record) return result;
+    if (!record || !result) return result;
     // Elsewhere by now: a listener has moved it, and there it stays.
     if (hasMovedOn(record)) return result;
     const row = result.rows.get(record.key);

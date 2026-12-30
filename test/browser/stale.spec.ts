@@ -1434,6 +1434,46 @@ for (const recover of [false, true]) {
   });
 }
 
+for (const { name, key, change } of [
+  { name: "another source as the only page is requested", key: "row-1009", change: "source" },
+  { name: "another source as two pages are requested", key: "row-1025", change: "source" },
+  { name: "its row invalidated as that is requested", key: "row-1009", change: "invalidate" },
+] as const) {
+  test(`a reveal on a stale list survives ${name}`, async ({ page }) => {
+    const fixture = await openList(page);
+    await watch(page);
+    await goStale(page, fixture);
+    // So that the next pages show the keys to be right.
+    await fixture.admin("move", { from: 10, to: 1500 });
+    const result = await fixture.list.evaluate(
+      async (host: TurboVirtualListElement, [key, change]) => {
+        const server = host.source!;
+        let isRevealing = false;
+        let isChanged = false;
+        host.source = {
+          load(request) {
+            // Its answer could show the keys to be right before the reveal has rendered.
+            if (!isRevealing) return new Promise(() => {});
+            if (!isChanged) {
+              isChanged = true;
+              if (change === "source") host.source = server;
+              else host.invalidate(key);
+            }
+            return server.load(request);
+          },
+        };
+        isRevealing = true;
+        const wasStale = host.stale;
+        const row = await host.reveal(key, { focus: true });
+        return { wasStale, id: row?.id ?? null };
+      },
+      [key, change] as const,
+    );
+    expect(result).toEqual({ wasStale: true, id: key });
+    await expect(fixture.row(key)).toBeFocused();
+  });
+}
+
 test("a reveal resolves null when the refresh does not help", async ({ page }) => {
   const { admin } = await openRecovering(page);
   await freeze(page, "/");

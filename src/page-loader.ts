@@ -53,6 +53,7 @@ export class PageLoader {
   // A request is current only while its controller is the one held for its offset.
   readonly #inFlight = new Map<number, AbortController>();
   readonly #failed = new Set<number>();
+  #resets = 0;
 
   constructor(options: PageLoaderOptions) {
     this.#options = options;
@@ -65,14 +66,17 @@ export class PageLoader {
 
   /**
    * States the offsets wanted now. Starts missing ones, aborts in-flight ones not
-   * listed, and leaves failed ones alone.
+   * listed, and leaves failed ones alone. Ends when the source or an `abort` listener has
+   * the loader {@link PageLoader.reset}, as the offsets are then no longer wanted.
    */
   want(offsets: Iterable<number>): void {
+    const resets = this.#resets;
     const wanted = new Set(offsets);
     for (const offset of this.#inFlight.keys()) {
       if (!wanted.has(offset)) this.supersede(offset);
     }
     for (const offset of wanted) {
+      if (this.#resets !== resets) return;
       if (!this.#inFlight.has(offset) && !this.#failed.has(offset)) void this.#load(offset);
     }
   }
@@ -82,6 +86,7 @@ export class PageLoader {
    * to earlier requests are never delivered.
    */
   reset(): void {
+    this.#resets++;
     for (const offset of this.#inFlight.keys()) this.supersede(offset);
     this.#failed.clear();
   }
