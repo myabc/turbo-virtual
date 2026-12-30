@@ -820,6 +820,54 @@ for (const [than, key] of [
   });
 }
 
+test("rows that load during the scroll event keep the reader's place @pixel-ratio", async ({
+  page,
+}) => {
+  const { list, row } = await openList(page, { kind: "feed" });
+  const scroll = await list.evaluateHandle((host: TurboVirtualListElement) => {
+    // Reconnect with a listener just after the list's first scroll listener.
+    // A page can settle between listeners, before the next one sees the scroll.
+    let release: (() => void) | undefined;
+    const add = host.addEventListener.bind(host);
+    host.addEventListener = (...args: Parameters<typeof add>) => {
+      add(...args);
+      if (args[0] === "scroll") {
+        host.addEventListener = add;
+        add("scroll", () => release?.());
+      }
+    };
+    host.parentElement!.insertBefore(host, host.nextSibling);
+
+    const server = host.source!;
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const arrived = new Promise<void>((resolve) => {
+      host.source = {
+        async load(request) {
+          const page = await server.load(request);
+          if (page.rows.some((row) => row.key === "row-232")) {
+            resolve();
+            await gate;
+          }
+          return page;
+        },
+      };
+    });
+    return async () => {
+      await arrived;
+      release = open;
+      host.scrollTop -= 60;
+    };
+  });
+
+  // The feed counts down from 500. Put the placeholder for row-232 at the top.
+  await showRow(page, 269);
+  await scroll.evaluate((run) => run());
+  await expect(row("row-232")).toBeAttached();
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  await expectPlace(page, "row-232", -60);
+});
+
 test("rows that grow in one render, above and at the edge, do not move the reader @pixel-ratio", async ({
   page,
 }) => {

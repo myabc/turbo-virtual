@@ -203,17 +203,6 @@ export class RowWindow {
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item) =>
       heights.movesReader(item.index);
 
-    // Registered before virtual-core attaches to the scroller: when its own listener
-    // renders, it has to be known whether the reader has left the end.
-    this.#scroller.target.addEventListener(
-      "scroll",
-      () => {
-        if (this.isHidden) return;
-        this.#noticeScroll("event");
-      },
-      { passive: true, signal },
-    );
-
     // measureElement(null) drops disconnected rows. A row moved to another
     // list stays connected, but its index and height no longer belong to us.
     const moves = new MutationObserver((changes) => {
@@ -450,9 +439,13 @@ export class RowWindow {
         // Or its next correction, worked out from the old offset, would undo the scroll.
         this.#reportOffset = () => report(this.#scroller.offset, true);
         return typed.observeElementOffset(virtualizer, (offset, isScrolling) => {
-          // It also reads the offset some time after a scroll. A hidden scroller
-          // answers 0 then, and is back in place when shown without an event.
-          report(this.isHidden ? (virtualizer.scrollOffset ?? offset) : offset, isScrolling);
+          // A hidden scroller answers 0 and comes back without a scroll event.
+          if (this.isHidden) return report(virtualizer.scrollOffset ?? offset, isScrolling);
+          // Notice the reader leaving the end before report can render. A page
+          // can arrive between separate listeners and cause a height correction
+          // from the old offset. The idle callback only reports the offset.
+          if (isScrolling) this.#noticeScroll("event");
+          report(offset, isScrolling);
         });
       },
     };
