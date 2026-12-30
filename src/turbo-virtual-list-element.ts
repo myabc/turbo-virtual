@@ -1,4 +1,4 @@
-import { reportLoadError } from "./events.ts";
+import { reportLoadError, reportStale } from "./events.ts";
 import { HttpPageSource } from "./http-page-source.ts";
 import { KeyList } from "./key-list.ts";
 import type { Page, PageRequest, PageSource } from "./page-loader.ts";
@@ -11,7 +11,7 @@ import { RowPages } from "./row-pages.ts";
 import { RowWindow } from "./row-window.ts";
 import { Scroller } from "./scroller.ts";
 import { StaleList } from "./stale-list.ts";
-import { connectTurbo } from "./turbo-adapter.ts";
+import { connectTurbo, onTurboIdle, requestRefresh } from "./turbo-adapter.ts";
 
 const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
 
@@ -268,11 +268,15 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#httpSource = src;
     this.#running = new AbortController();
     const { signal } = this.#running;
-    const staleList = (this.#staleList = new StaleList(this, {
+    const staleList = (this.#staleList = new StaleList({
       isStale: () => this.#pages.isStale,
       // Not by a render, which a hidden list does without.
       onGivenUp: () => this.#position.settleHopeless(),
-      signal,
+      // A listener can take the element out, which ends this run.
+      report: (detail) => reportStale(this, detail) && !signal.aborted,
+      recovers: () => this.getAttribute("recover") === "auto",
+      onIdle: (idle) => onTurboIdle(this, idle, signal),
+      requestRefresh: () => requestRefresh(this),
     }));
     this.#pages = new RowPages({
       source: { load: (request) => this.#loadPage(request) },
