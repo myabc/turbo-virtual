@@ -501,3 +501,28 @@ export async function rowRequests(page: Page, action: () => Promise<void>): Prom
   }
   return count;
 }
+
+/** Sets the list's `display` and waits until resize observers have seen the result. */
+export const setDisplay = (page: Page, display: "none" | "", scrollBy = 0) =>
+  page.locator("#list").evaluate(
+    async (host, [display, scrollBy]) => {
+      if (scrollBy !== 0) {
+        const scrolled = new Promise((resolve) => {
+          host.addEventListener("scroll", resolve, { once: true });
+        });
+        host.scrollTop += scrollBy;
+        await scrolled;
+      }
+      host.style.display = display;
+      await new Promise<void>((resolve) => {
+        // Created after the element's own observers, so it is called after them.
+        const observer = new ResizeObserver(() => {
+          if ((host.clientHeight === 0) !== (display === "none")) return;
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(host);
+      });
+    },
+    [display, scrollBy] as const,
+  );

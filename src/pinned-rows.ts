@@ -2,6 +2,8 @@ import { captureFocus, type FocusRecord, focusRow, restoreFocus, rowOf } from ".
 import { keyOf } from "./renderer.ts";
 import { focusHoldsUpdates } from "./row-update.ts";
 
+export const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
+
 /** What {@link PinnedRows} needs to know of the list. */
 export interface PinnedRowsOptions {
   /** Whether the list is not being shown. */
@@ -34,6 +36,8 @@ export class PinnedRows {
    * until focus next enters the list. Counts from the next update.
    */
   #held: string | null = null;
+  /** The pinned row that still had the active element when its document lost focus. */
+  #blurred: { row: HTMLElement; focusSelector: string | null; hidden: boolean } | null = null;
   /** A row whose children could not be replaced because one of them had focus. */
   #deferred: string | null = null;
   /** Carried over a refresh, and still to be placed when its row has yet to load. */
@@ -57,9 +61,34 @@ export class PinnedRows {
 
   /** Works the pinned rows out from the DOM. Answers whether they have changed. */
   update(): boolean {
+    const blurred = this.#blurred;
+    if (blurred?.hidden) {
+      // A script may have dropped the pin while renders were suspended.
+      if (this.#canHold(blurred.row, blurred.focusSelector)) this.#held = keyOf(blurred.row);
+      this.#blurred = null;
+    } else if (blurred && !blurred.row.contains(this.#list.ownerDocument.activeElement)) {
+      this.#blurred = null;
+    }
     const before = this.#keys;
     this.#keys = this.#read();
     return !sameKeys(before, this.#keys);
+  }
+
+  /** A background document can lose its active element to hiding without another focusout. */
+  holdWhenHidden(): void {
+    if (!this.#blurred) return;
+    const { row, focusSelector } = this.#blurred;
+    if (this.#canHold(row, focusSelector)) this.#blurred.hidden = true;
+    else this.#blurred = null;
+  }
+
+  #canHold(row: HTMLElement, focusSelector: string | null): boolean {
+    if (row.parentElement !== this.#list) return false;
+    // A custom selector that stopped matching at blur can have other conditions
+    // we can no longer check separately, as in .editing:focus-within.
+    if (focusSelector !== this.selector && !row.matches(this.selector)) return false;
+    const { activeElement, body } = this.#list.ownerDocument;
+    return activeElement === body || row.contains(activeElement);
   }
 
   /**
@@ -82,6 +111,7 @@ export class PinnedRows {
     this.#list.addEventListener(
       "focusin",
       ({ target, relatedTarget }) => {
+        this.#blurred = null;
         this.#held = null;
         // Only from another row: within its own, what was typed would be lost to the update.
         // Not known when what had focus is gone. The update then waits for the next render.
@@ -94,7 +124,15 @@ export class PinnedRows {
     this.#list.addEventListener(
       "focusout",
       ({ target, relatedTarget }) => {
-        const key = keyOf(rowOf(this.#list, target as Node) ?? this.#list);
+        const row = rowOf(this.#list, target as Node);
+        const key = keyOf(row ?? this.#list);
+        const doc = this.#list.ownerDocument;
+        if (row && doc.activeElement === target && !doc.hasFocus() && this.#keys.has(key)) {
+          // The default pins on focus even when an explicit pin masks the loss of
+          // :focus-within at window blur. For a custom selector, infer it from the loss.
+          const pinsOnFocus = this.selector === DEFAULT_PIN || !row.matches(this.selector);
+          this.#blurred = { row, focusSelector: pinsOnFocus ? this.selector : null, hidden: false };
+        }
         if (isHidden() && this.#keys.has(key)) this.#held = key;
         // Focus moving inside the list is judged on arrival: in between, no row has
         // it, and a row that is only passed through would be updated.
@@ -102,6 +140,14 @@ export class PinnedRows {
       },
       { signal },
     );
+    // A background tab can delay resize callbacks until focus has fallen back
+    // to body, or skip them altogether. Check at the mutation that hides the host.
+    const visibility = new MutationObserver(() => {
+      if (this.#blurred && isHidden()) this.holdWhenHidden();
+    });
+    const host = this.#list.parentElement;
+    if (host) visibility.observe(host, { attributes: true });
+    signal.addEventListener("abort", () => visibility.disconnect());
     const attributes = new MutationObserver(check);
     attributes.observe(this.#list, { attributes: true, subtree: true });
     signal.addEventListener("abort", () => attributes.disconnect());

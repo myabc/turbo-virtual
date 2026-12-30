@@ -8,6 +8,7 @@ import {
   place,
   roundsPlaces,
   serveMarkup,
+  setDisplay,
   showRow,
   toEnd,
   wheelAway,
@@ -37,31 +38,6 @@ const reveal = (page: Page, key: string, options?: RevealOptions) =>
   );
 
 const rowNumber = async (page: Page) => Number((await place(page))?.key.replace("row-", ""));
-
-/** Sets the list's `display` and waits until resize observers have seen the result. */
-const setDisplay = (page: Page, display: "none" | "", scrollBy = 0) =>
-  page.locator("#list").evaluate(
-    async (host, [display, scrollBy]) => {
-      if (scrollBy !== 0) {
-        const scrolled = new Promise((resolve) => {
-          host.addEventListener("scroll", resolve, { once: true });
-        });
-        host.scrollTop += scrollBy;
-        await scrolled;
-      }
-      host.style.display = display;
-      await new Promise<void>((resolve) => {
-        // Created after the element's own observers, so it is called after them.
-        const observer = new ResizeObserver(() => {
-          if ((host.clientHeight === 0) !== (display === "none")) return;
-          observer.disconnect();
-          resolve();
-        });
-        observer.observe(host);
-      });
-    },
-    [display, scrollBy] as const,
-  );
 
 test("reveal resolves with the mounted row at the top @pixel-ratio", async ({ page }) => {
   await openList(page);

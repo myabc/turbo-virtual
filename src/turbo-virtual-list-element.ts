@@ -2,7 +2,7 @@ import { reportLoadError, reportStale } from "./events.ts";
 import { HttpPageSource } from "./http-page-source.ts";
 import { KeyList } from "./key-list.ts";
 import type { Page, PageRequest, PageSource } from "./page-loader.ts";
-import { PinnedRows } from "./pinned-rows.ts";
+import { DEFAULT_PIN, PinnedRows } from "./pinned-rows.ts";
 import type { Place } from "./place.ts";
 import { ReaderPosition, type RevealOptions } from "./reader-position.ts";
 import { Refresh } from "./refresh.ts";
@@ -12,8 +12,6 @@ import { RowWindow } from "./row-window.ts";
 import { Scroller } from "./scroller.ts";
 import { StaleList } from "./stale-list.ts";
 import { connectTurbo, onTurboIdle, requestRefresh } from "./turbo-adapter.ts";
-
-const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
 
 /**
  * `<turbo-virtual-list>`: windows the rows of a server-rendered list, and keeps the
@@ -324,7 +322,10 @@ export class TurboVirtualListElement extends HTMLElement {
         updatePins: () => this.#pins.update(),
         pinnedKeys: () => this.#pins.staysMounted,
         onScroll: (notice) => this.#position.onScroll(notice),
-        onHidden: () => this.#position.settleHopeless(),
+        onHidden: () => {
+          this.#pins.holdWhenHidden();
+          this.#position.settleHopeless();
+        },
       },
     });
     this.#position = new ReaderPosition({
