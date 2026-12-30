@@ -4,12 +4,20 @@ import type { Place } from "./place.ts";
 import type { ReaderPosition } from "./reader-position.ts";
 import { parseRow } from "./renderer.ts";
 import type { RowPages } from "./row-pages.ts";
+import type { RowWindow } from "./row-window.ts";
+import type { StaleList } from "./stale-list.ts";
 
 /** The parts of the element that a refresh changes. */
 export interface RefreshOptions {
+  window: RowWindow;
   pages: RowPages;
   pins: PinnedRows;
   position: ReaderPosition;
+  staleList: StaleList;
+  /** Called when the new keys count, before the list takes its new height. */
+  onTakenOver: () => void;
+  /** Aborted when the element stops. */
+  signal: AbortSignal;
 }
 
 /** Takes the list from the server's old rows to its new ones, with the reader left in place. */
@@ -21,11 +29,6 @@ export class Refresh {
 
   constructor(options: RefreshOptions) {
     this.#options = options;
-  }
-
-  /** Whether one has begun and not been applied. */
-  get isUnderWay(): boolean {
-    return this.#before !== null;
   }
 
   /** Notes where the reader is. Only the first call in a refresh counts. */
@@ -55,18 +58,36 @@ export class Refresh {
     this.#rows = [];
   }
 
-  /** Takes over the new keys, their version and the rows. The caller renders afterwards. */
-  apply(keys: KeyList, previous: KeyList, version: string): void {
-    const { pages, pins, position } = this.#options;
-    const { place = null, focus = null } = this.#before ?? {};
-    const rows = this.#rows.map((html) => ({ key: parseRow(html)?.id ?? "", html }));
-    pages.refreshed(keys, version, rows);
-    this.abandon();
+  /**
+   * Takes over the new keys, their version and the rows, and scrolls to about where the
+   * reader was. Does nothing when no refresh has begun. The caller renders afterwards.
+   */
+  apply(keys: KeyList, version: string): void {
+    if (!this.#before) return;
+    const { place, focus } = this.#before;
+    const { window, pages, pins, position, staleList, onTakenOver, signal } = this.#options;
+    window.changeKeys(() => {
+      // Catching up loads rows, and the application's source can then take the list out.
+      if (signal.aborted) {
+        this.abandon();
+        return;
+      }
+      const previous = pages.keys;
+      const rows = this.#rows.map((html) => ({ key: parseRow(html)?.id ?? "", html }));
+      pages.refreshed(keys, version, rows);
+      this.abandon();
+      // So it can when this gives up requests for them.
+      if (signal.aborted) return;
 
-    const placeKey = place && keys.survivor(place.key, previous);
-    position.restore(place && placeKey !== null ? { key: placeKey, offset: place.offset } : null);
+      const placeKey = place && keys.survivor(place.key, previous);
+      position.restore(place && placeKey !== null ? { key: placeKey, offset: place.offset } : null);
 
-    const focusKey = focus && keys.survivor(focus.key, previous);
-    pins.carry(focus && focusKey !== null ? { key: focusKey, record: focus.record } : null);
+      const focusKey = focus && keys.survivor(focus.key, previous);
+      pins.carry(focus && focusKey !== null ? { key: focusKey, record: focus.record } : null);
+
+      staleList.refreshed();
+      onTakenOver();
+    });
+    position.approach();
   }
 }

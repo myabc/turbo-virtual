@@ -244,6 +244,15 @@ test("starts when defined before the parser has reached its children", async ({ 
   expect(consoleErrors).toEqual([]);
 });
 
+test("an element that has not started has no keys and no place", async ({ page }) => {
+  await openList(page);
+  const answers = await page.evaluate(() => {
+    const { keys, place, stale } = document.createElement("turbo-virtual-list");
+    return { keys, place, stale };
+  });
+  expect(answers).toEqual({ keys: [], place: null, stale: false });
+});
+
 test("moving the element keeps it working", async ({ page }) => {
   const { list, row } = await openList(page);
   await goTo(page, "row-900");

@@ -62,6 +62,13 @@ describe("RowPages", () => {
     expect(onStale.mock.calls).toEqual(reasons);
   });
 
+  test("answers the keys of the last refresh", () => {
+    const { pages } = setup();
+    expect(pages.keys.keys).toEqual(["a", "b", "c", "d"]);
+    pages.refreshed(new KeyList(["b", "a"]), "2", []);
+    expect(pages.keys.keys).toEqual(["b", "a"]);
+  });
+
   test("reports a stale list once, until it has other keys or another version", async () => {
     const { pages, load, onStale } = setup();
     await load(0, page("ab", "2"));
