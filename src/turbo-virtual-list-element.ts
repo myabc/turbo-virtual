@@ -385,6 +385,8 @@ export class TurboVirtualListElement extends HTMLElement {
     }
     this.#warnOfInline();
     this.#window.start();
+    // Its first render can have the application take the list out.
+    if (signal.aborted) return;
     this.#pins.observe(signal);
   }
 

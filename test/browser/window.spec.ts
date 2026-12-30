@@ -857,3 +857,36 @@ test("a list that a row removes as it is measured leaves its scroller alone", as
   });
   expect(after).toEqual({ hasLeft: true, listeners: 0 });
 });
+
+test("a list that is removed by its first render leaves no observer", async ({ page }) => {
+  const { list } = await openList(page);
+  const after = await list.evaluate((host) => {
+    const next = host.cloneNode(false) as HTMLElement;
+    next.innerHTML = '<div data-turbo-virtual-list><leaving-row id="row-1"></leaving-row></div>';
+    const observed = new Set<MutationObserver>();
+    window.MutationObserver = class extends MutationObserver {
+      override observe(target: Node, options?: MutationObserverInit) {
+        if (next.contains(target)) observed.add(this);
+        super.observe(target, options);
+      }
+      override disconnect() {
+        observed.delete(this);
+        super.disconnect();
+      }
+    };
+    let hasLeft = false;
+    customElements.define(
+      "leaving-row",
+      class extends HTMLElement {
+        connectedCallback() {
+          if (hasLeft || !this.hasAttribute("data-turbo-virtual-placeholder")) return;
+          hasLeft = true;
+          next.remove();
+        }
+      },
+    );
+    host.replaceWith(next);
+    return { hasLeft, observers: observed.size };
+  });
+  expect(after).toEqual({ hasLeft: true, observers: 0 });
+});
