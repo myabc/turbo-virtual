@@ -82,6 +82,27 @@ describe("PageLoader", () => {
     expect(loader.pending).toBe(0);
   });
 
+  test("a reset() from within a request ends the round", () => {
+    const requests: PageRequest[] = [];
+    const loader = new PageLoader({
+      source: {
+        load: (asked) => {
+          requests.push(asked);
+          if (requests.length === 1) loader.reset();
+          return new Promise<Page>(() => {});
+        },
+      },
+      pageSize: 32,
+      onPage: vi.fn(),
+      onError: vi.fn(),
+    });
+    loader.want([0, 32]);
+    expect(requests.map((r) => [r.offset, r.signal.aborted])).toEqual([[0, true]]);
+    expect(loader.pending).toBe(0);
+    loader.want([0, 32]);
+    expect(requests.map((r) => r.offset)).toEqual([0, 0, 32]);
+  });
+
   test("a response from before reset() is discarded", async () => {
     const { loader, request, onPage } = setup();
     loader.want([0]);
