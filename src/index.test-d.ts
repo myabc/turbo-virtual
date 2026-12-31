@@ -12,6 +12,7 @@ import type {
   PageRow,
   PageSource,
   RefreshDetail,
+  RefreshResult,
   RowLocation,
   StaleDetail,
   TurboVirtualListElement,
@@ -21,6 +22,28 @@ import type {
 const list = document.querySelector("turbo-virtual-list")!;
 expectTypeOf(list).toEqualTypeOf<TurboVirtualListElement>();
 expectTypeOf(list.reveal("card_31")).resolves.toEqualTypeOf<HTMLElement | null>();
+
+// A refresh of the list alone tells how it ended, and never rejects with it.
+expectTypeOf(list.refresh()).resolves.toEqualTypeOf<RefreshResult>();
+expectTypeOf<RefreshResult>().toEqualTypeOf<
+  | { status: "committed" }
+  | { status: "superseded" }
+  | { status: "disconnected" }
+  | { status: "failed" }
+>();
+export function outcome(result: RefreshResult): string {
+  switch (result.status) {
+    case "committed":
+    case "superseded":
+    case "disconnected":
+    case "failed":
+      return result.status;
+    default:
+      // Every status is named above.
+      expectTypeOf(result).toBeNever();
+      return result;
+  }
+}
 
 // Both events bubble.
 list.addEventListener("turbo-virtual:stale", (event) => {

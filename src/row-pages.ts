@@ -64,6 +64,8 @@ export class RowPages {
   readonly #refused = new Set<number>();
   /** Aborts the lookups of the source that is asked now. */
   #lookups = new AbortController();
+  /** The offset that a refresh reads, which nothing else asks for meanwhile. */
+  #reserved: number | null = null;
   /** Settles when the list asks its source again; null while it does. */
   #paused: { promise: Promise<void>; resolve: () => void } | null = null;
 
@@ -209,7 +211,7 @@ export class RowPages {
     if (this.#isHeld(key)) return false;
     const index = this.#order.indexOf(key);
     if (index === undefined) return true;
-    const offset = this.#pageOf(index);
+    const offset = this.pageOf(index);
     return this.#loader.failedAt(offset) || this.#refused.has(offset);
   }
 
@@ -324,11 +326,50 @@ export class RowPages {
       const key = this.#order.at(index);
       // A row nobody knows is asked for by where it is.
       if (key !== undefined && this.#cache.isFresh(key)) continue;
-      const offset = this.#pageOf(index);
-      if (!this.#refused.has(offset)) offsets.add(offset);
+      const offset = this.pageOf(index);
+      // What a refresh reads is its own to ask for, however often the list renders.
+      if (!this.#refused.has(offset) && offset !== this.#reserved) offsets.add(offset);
     }
     this.prune();
     if (!this.#paused) this.#loader.want(offsets);
+  }
+
+  /**
+   * Keeps the page at `offset` for a refresh to read: its request is given up, and none is
+   * made for it until {@link RowPages.release}. One offset at a time.
+   */
+  reserve(offset: number): void {
+    this.#reserved = offset;
+    this.#loader.supersede(offset);
+  }
+
+  /** Ends {@link RowPages.reserve} for `offset`, if that is the one reserved. The caller renders. */
+  release(offset: number): void {
+    if (this.#reserved === offset) this.#reserved = null;
+  }
+
+  /**
+   * Reads the page at `offset` for a refresh, asked for as scrolling asks. Nothing of it
+   * counts here: it can be of another order, which is for the refresh to propose. Nor does
+   * its failure count as that of a page.
+   *
+   * @throws TypeError when the page has not the rows that its own count calls for.
+   */
+  async read(offset: number, signal: AbortSignal): Promise<Page> {
+    const limit = this.#pageSize;
+    const page = await this.#options.source.load({ offset, limit, signal });
+    const length = Math.min(limit, Math.max(0, page.count - page.offset));
+    if (page.offset !== offset || page.rows.length !== length) {
+      throw new TypeError(
+        `The page at ${offset} has ${page.rows.length} rows, not ${length} as its count calls for`,
+      );
+    }
+    return page;
+  }
+
+  /** The offset of the page that holds the row at `index`. */
+  pageOf(index: number): number {
+    return index - (index % this.#pageSize);
   }
 
   /**
@@ -475,7 +516,7 @@ export class RowPages {
   invalidate(key: string): void {
     this.#cache.drop(key);
     const index = this.#order.indexOf(key);
-    if (index !== undefined) this.#loader.supersede(this.#pageOf(index));
+    if (index !== undefined) this.#loader.supersede(this.pageOf(index));
   }
 
   /** {@link RowPages.invalidate} for every row. */
@@ -492,11 +533,6 @@ export class RowPages {
 
   #isHeld(key: string): boolean {
     return this.#cache.get(key) !== undefined;
-  }
-
-  /** The offset of the page that holds the row at `index`. */
-  #pageOf(index: number): number {
-    return index - (index % this.#pageSize);
   }
 
   #reportStale(reason: StaleDetail["reason"], offset: number, version: string): void {

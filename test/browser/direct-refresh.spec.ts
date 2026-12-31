@@ -1,0 +1,680 @@
+import { expect, type Page, test } from "@playwright/test";
+import type { PageSource, RefreshResult, TurboVirtualListElement } from "../../src/index.ts";
+import { expectPlace, type Fixture, goTo, type ListOptions, openList } from "./helpers.ts";
+
+const cards: ListOptions = { n: 10_003, pageSize: 20, heightProfile: "uniform", locate: true };
+
+declare global {
+  interface Window {
+    /** Events of the lists since {@link watchEvents}: name, id of the host, and detail. */
+    refreshEvents: Array<[name: string, host: string, detail: unknown]>;
+    /** How calls of `refresh()` ended, in the order they were made; null until then. */
+    refreshResults: Array<RefreshResult["status"] | null>;
+    refreshLog: string[];
+  }
+}
+
+/** Notes every event of the lists from now on, as it arrives at the document. */
+const watchEvents = (page: Page) =>
+  page.evaluate(() => {
+    window.refreshEvents = [];
+    window.refreshResults = [];
+    for (const name of ["refreshed", "stale", "error", "locate-error"]) {
+      document.addEventListener(`turbo-virtual:${name}`, (event) => {
+        const detail = { ...(event as CustomEvent<Record<string, unknown>>).detail };
+        // An error does not cross to the test as it is.
+        if ("error" in detail) detail["error"] = String(detail["error"]);
+        window.refreshEvents.push([name, (event.target as Element).id, detail]);
+      });
+    }
+  });
+
+const events = (page: Page) => page.evaluate(() => window.refreshEvents);
+const eventNames = async (page: Page) => (await events(page)).map(([name]) => name);
+const results = (page: Page) => page.evaluate(() => window.refreshResults);
+
+/** Calls `refresh()` and waits for how it ends. */
+const refreshed = (list: Fixture["list"]) =>
+  list.evaluate(async (host: TurboVirtualListElement) => (await host.refresh()).status);
+
+/** Calls `refresh()` without waiting: how it ends is in {@link results}. */
+const startRefresh = (list: Fixture["list"]) =>
+  list.evaluate((host: TurboVirtualListElement) => {
+    const at = window.refreshResults.push(null) - 1;
+    void (async () => {
+      window.refreshResults[at] = (await host.refresh()).status;
+    })();
+  });
+
+const frames = (page: Page, count = 3) =>
+  page.evaluate(async (count) => {
+    for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame);
+  }, count);
+
+const committed = (list: Fixture["list"]) =>
+  list.evaluate((host: TurboVirtualListElement) => ({
+    count: host.count,
+    version: host.version,
+    attributes: [host.getAttribute("count"), host.getAttribute("version")],
+  }));
+
+/** Requests to the fixture for pages and for lookups from now on. */
+function watch(page: Page): { pages: number[]; lookups: URL[] } {
+  const seen = { pages: [] as number[], lookups: [] as URL[] };
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.searchParams.has("locate")) seen.lookups.push(url);
+    else if (url.pathname === "/rows") seen.pages.push(Number(url.searchParams.get("offset")));
+  });
+  return seen;
+}
+
+const held = async ({ admin }: Fixture) => (await admin("state")).held;
+
+test.describe("a refresh of the list alone", () => {
+  for (const turbo of [true, false]) {
+    test(`brings new content with one request, ${turbo ? "with" : "without"} Turbo`, async ({
+      page,
+    }) => {
+      const seen = watch(page);
+      const fixture = await openList(page, { ...cards, turbo });
+      const { admin, list, row } = fixture;
+      await goTo(page, "row-500", 25);
+      await watchEvents(page);
+      const { count, version } = await admin("bump", { id: "row-501" });
+      seen.pages.length = 0;
+      seen.lookups.length = 0;
+
+      expect(await refreshed(list)).toBe("committed");
+      await expect(row("row-501").locator(".t")).toHaveText("cards row-501 rev 1");
+      await expectPlace(page, "row-500", 25);
+      // The page where the reader is, and then the rest of what is in view.
+      expect(seen.pages[0]).toBe(480);
+      expect(seen.pages.every((offset) => offset >= 480 && offset <= 520)).toBe(true);
+      expect(seen.lookups).toEqual([]);
+      expect(await events(page)).toEqual([["refreshed", "list", { count, version }]]);
+      expect(await committed(list)).toEqual({
+        count,
+        version,
+        attributes: [String(count), version],
+      });
+    });
+  }
+
+  test("takes another order over, with the reader and a draft where they were", async ({
+    page,
+  }) => {
+    const seen = watch(page);
+    const fixture = await openList(page, cards);
+    const { admin, list, row } = fixture;
+    await goTo(page, "row-9000");
+    const input = row("row-9000").locator("input");
+    await input.fill("unsent draft");
+    const draft = await input.elementHandle();
+    await goTo(page, "row-300", 15);
+    await expect(input).toBeFocused();
+    await watchEvents(page);
+    const before = await committed(list);
+    seen.lookups.length = 0;
+    seen.pages.length = 0;
+
+    await admin("move", { from: 100, to: 6000 });
+    const next = await admin("state");
+    expect(next.version).not.toBe(before.version);
+    expect(await refreshed(list)).toBe("committed");
+
+    await expectPlace(page, "row-300", 15);
+    await expect(row("row-300")).toHaveAttribute("data-index", "298");
+    expect(await input.evaluate((element, old) => element === old, draft)).toBe(true);
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("unsent draft");
+    // The page of the reader, then one batch for what was not in it.
+    expect(seen.pages[0]).toBe(280);
+    expect(seen.lookups).toHaveLength(1);
+    expect(seen.lookups[0]!.searchParams.get("locate")!.split(" ")).toContain("row-9000");
+    expect(await events(page)).toEqual([
+      ["refreshed", "list", { count: next.count, version: next.version }],
+    ]);
+    // The host says what the list has, and saying so proposes nothing.
+    await frames(page);
+    expect(await committed(list)).toEqual({
+      count: next.count,
+      version: next.version,
+      attributes: [String(next.count), next.version],
+    });
+    expect(await eventNames(page)).toEqual(["refreshed"]);
+    await fixture.expectKeysMatchServer();
+  });
+
+  test("never shows the old rows against the new order", async ({ page }) => {
+    const fixture = await openList(page, {
+      n: 2000,
+      pageSize: 32,
+      heightProfile: "variable",
+      locate: true,
+    });
+    const { admin, list, row } = fixture;
+    await goTo(page, "row-201", 20);
+    await admin("move", { from: 200, to: 1800 });
+    const samples = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const seen: Array<[index: string | null, above: number]> = [];
+      let isDone = false;
+      const sample = () => {
+        const row = document.getElementById("row-201");
+        if (row) {
+          const edge = host.getBoundingClientRect().top + host.clientTop;
+          seen.push([
+            row.getAttribute("data-index"),
+            Math.round(edge - row.getBoundingClientRect().top),
+          ]);
+        } else seen.push([null, Number.NaN]);
+        if (!isDone) requestAnimationFrame(sample);
+      };
+      sample();
+      await host.refresh();
+      for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+      isDone = true;
+      return seen;
+    });
+    // In every frame the row is where the reader had it: under its old index, then its new.
+    expect(samples.every(([, above]) => above === 20)).toBe(true);
+    expect(new Set(samples.map(([index]) => index))).toEqual(new Set(["200", "1800"]));
+    await expect(row("row-201")).toHaveAttribute("data-index", "1800");
+    await expectPlace(page, "row-201", 20);
+    await fixture.expectKeysMatchServer();
+  });
+
+  test("follows a list to nothing and back", async ({ page }) => {
+    const fixture = await openList(page, { ...cards, n: 2000 });
+    const { admin, list, row } = fixture;
+    await goTo(page, "row-1900");
+    await watchEvents(page);
+    await admin("empty");
+    expect(await refreshed(list)).toBe("committed");
+    expect(await committed(list)).toMatchObject({
+      count: 0,
+      attributes: ["0", expect.any(String)],
+    });
+    await expect(list.locator("[data-turbo-virtual-list] > *")).toHaveCount(0);
+
+    const next = await admin("reset", { n: 300 });
+    expect(await refreshed(list)).toBe("committed");
+    expect(await committed(list)).toMatchObject({ count: 300, version: next.version });
+    await expect(row("row-1").locator(".t")).toHaveText("cards row-1 rev 0");
+    expect(await eventNames(page)).toEqual(["refreshed", "refreshed"]);
+    await fixture.expectKeysMatchServer();
+  });
+
+  test("lands in what is left of a list that has shrunk past the reader", async ({ page }) => {
+    const fixture = await openList(page, { ...cards, n: 2000 });
+    const { admin, list } = fixture;
+    await goTo(page, "row-1900");
+    await watchEvents(page);
+    const next = await admin("reset", { n: 300 });
+    expect(await refreshed(list)).toBe("committed");
+    expect(await committed(list)).toMatchObject({ count: 300, version: next.version });
+    await expect(fixture.row("row-300").locator(".t")).toHaveText("cards row-300 rev 0");
+    expect(await eventNames(page)).toEqual(["refreshed"]);
+    await fixture.expectKeysMatchServer();
+  });
+
+  test("asks a source of the application as scrolling does, and takes its order", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { admin, list } = fixture;
+    await goTo(page, "row-300", 15);
+    const control = await list.evaluateHandle((host: TurboVirtualListElement) => {
+      const http = host.source!;
+      const requests: string[] = [];
+      const source: PageSource = {
+        load(request) {
+          requests.push(Object.keys(request).toSorted().join(","));
+          return http.load(request);
+        },
+      };
+      host.source = source;
+      return requests;
+    });
+    await expect(fixture.row("row-300").locator(".t")).toBeAttached();
+    await frames(page, 5);
+    await watchEvents(page);
+    const scrolled = await control.evaluate((requests) => requests.splice(0));
+    expect(new Set(scrolled)).toEqual(new Set(["hostId,limit,offset,signal"]));
+
+    await admin("move", { from: 100, to: 6000 });
+    const next = await admin("state");
+    expect(await refreshed(list)).toBe("committed");
+    expect(await committed(list)).toMatchObject({ count: next.count, version: next.version });
+    await expectPlace(page, "row-300", 15);
+    expect(new Set(await control.evaluate((requests) => requests))).toEqual(
+      new Set(["hostId,limit,offset,signal"]),
+    );
+    expect(await eventNames(page)).toEqual(["refreshed"]);
+  });
+});
+
+test.describe("how a call of refresh() ends", () => {
+  test("disconnected, on an element that is not in the document", async ({ page }) => {
+    const { list } = await openList(page, cards);
+    await watchEvents(page);
+    const status = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const parent = host.parentElement!;
+      host.remove();
+      const result = await host.refresh();
+      parent.append(host);
+      return result.status;
+    });
+    expect(status).toBe("disconnected");
+    expect(await eventNames(page)).toEqual([]);
+  });
+
+  test("disconnected, when the element leaves while the page is read; a late answer counts for nothing", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { admin, list, row } = fixture;
+    await goTo(page, "row-500", 25);
+    await watchEvents(page);
+    await admin("bump", { id: "row-501" });
+    await admin("hold");
+    await startRefresh(list);
+    await expect.poll(() => held(fixture)).toBe(1);
+    await list.evaluate((host) => {
+      const parent = host.parentElement!;
+      const next = host.nextSibling;
+      host.remove();
+      parent.insertBefore(host, next);
+    });
+    expect(await results(page)).toEqual(["disconnected"]);
+    await admin("release");
+    await frames(page, 5);
+    expect(await results(page)).toEqual(["disconnected"]);
+    expect(await eventNames(page)).toEqual([]);
+    // The list is on its own way again, and takes a refresh of its own.
+    expect(await refreshed(list)).toBe("committed");
+    await goTo(page, "row-501");
+    await expect(row("row-501").locator(".t")).toHaveText("cards row-501 rev 1");
+  });
+
+  test("disconnected still, when who hears of it puts the element back", async ({ page }) => {
+    const fixture = await openList(page, cards);
+    const { admin, list } = fixture;
+    await goTo(page, "row-500", 25);
+    await watchEvents(page);
+    await list.evaluate((host: TurboVirtualListElement) => {
+      const http = host.source!;
+      const parent = host.parentElement!;
+      host.source = {
+        load(request) {
+          request.signal.addEventListener("abort", () => {
+            if (!host.isConnected) parent.append(host);
+          });
+          return http.load(request);
+        },
+        locate: (request) => http.locate!(request),
+      };
+    });
+    await frames(page, 5);
+    await admin("hold");
+    await startRefresh(list);
+    await expect.poll(() => held(fixture)).toBeGreaterThan(0);
+    await list.evaluate((host) => host.remove());
+    expect(await results(page)).toEqual(["disconnected"]);
+    await admin("release");
+    await expect(list).toBeAttached();
+    // The run that began with the element put back is whole, and takes a refresh of its own.
+    expect(await refreshed(list)).toBe("committed");
+    expect(await results(page)).toEqual(["disconnected"]);
+    expect(await eventNames(page)).toEqual(["refreshed"]);
+  });
+
+  test("superseded by a later call, which is the one that counts", async ({ page }) => {
+    const fixture = await openList(page, cards);
+    const { admin, list, row } = fixture;
+    await goTo(page, "row-500", 25);
+    await watchEvents(page);
+    const { count, version } = await admin("bump", { id: "row-501" });
+    await admin("hold");
+    await startRefresh(list);
+    await expect.poll(() => held(fixture)).toBe(1);
+    await startRefresh(list);
+    expect(await results(page)).toEqual(["superseded", null]);
+    await admin("release");
+    await expect.poll(() => results(page)).toEqual(["superseded", "committed"]);
+    await expect(row("row-501").locator(".t")).toHaveText("cards row-501 rev 1");
+    expect(await events(page)).toEqual([["refreshed", "list", { count, version }]]);
+  });
+
+  test("superseded still, when the later call fails", async ({ page }) => {
+    const fixture = await openList(page, cards);
+    const { admin, list } = fixture;
+    await goTo(page, "row-500", 25);
+    await watchEvents(page);
+    const before = await committed(list);
+    await admin("move", { from: 100, to: 6000 });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    await page.route(
+      (url) => url.pathname === "/rows" && url.searchParams.get("offset") === "480",
+      async (route) => {
+        if (++reads === 1) {
+          await gate;
+          await route.fallback();
+        } else await route.fulfill({ status: 500 });
+      },
+      { times: 2 },
+    );
+    await startRefresh(list);
+    await expect.poll(() => reads).toBe(1);
+    await startRefresh(list);
+    await expect.poll(() => results(page)).toEqual(["superseded", "failed"]);
+    release();
+    await frames(page, 5);
+    expect(await results(page)).toEqual(["superseded", "failed"]);
+    expect(await committed(list)).toEqual(before);
+    expect(await eventNames(page)).toEqual(["error"]);
+  });
+
+  test("superseded by a morph that starts later", async ({ page }) => {
+    const fixture = await openList(page, cards);
+    const { admin, list, refresh } = fixture;
+    await goTo(page, "row-500", 25);
+    await watchEvents(page);
+    await admin("move", { from: 100, to: 6000 });
+    const next = await admin("state");
+    await admin("hold");
+    await startRefresh(list);
+    await expect.poll(() => held(fixture)).toBe(1);
+    await refresh();
+    expect(await results(page)).toEqual(["superseded"]);
+    await admin("release");
+    await expect.poll(() => committed(list)).toMatchObject({ version: next.version });
+    await expectPlace(page, "row-500", 25);
+    expect(await results(page)).toEqual(["superseded"]);
+    expect(await events(page)).toEqual([
+      ["refreshed", "list", { count: next.count, version: next.version }],
+    ]);
+  });
+
+  test("committed, when it is called in the middle of a morph: the morph counts for nothing", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { admin, list, refresh } = fixture;
+    await goTo(page, "row-500", 25);
+    await watchEvents(page);
+    await admin("move", { from: 100, to: 6000 });
+    const next = await admin("state");
+    await list.evaluate((host: TurboVirtualListElement) => {
+      // As Turbo is about to change the host: the element has heard of the morph by then.
+      host.addEventListener(
+        "turbo:before-morph-attribute",
+        () => {
+          const at = window.refreshResults.push(null) - 1;
+          void (async () => {
+            window.refreshResults[at] = (await host.refresh()).status;
+          })();
+        },
+        { once: true },
+      );
+    });
+    await refresh();
+    await expect.poll(() => results(page)).toEqual(["committed"]);
+    expect(await committed(list)).toEqual({
+      count: next.count,
+      version: next.version,
+      attributes: [String(next.count), next.version],
+    });
+    await expectPlace(page, "row-500", 25);
+    await frames(page, 5);
+    expect(await events(page)).toEqual([
+      ["refreshed", "list", { count: next.count, version: next.version }],
+    ]);
+  });
+
+  for (const [what, act] of [
+    [
+      "another source",
+      (host: TurboVirtualListElement) => {
+        const http = host.source!;
+        host.source = {
+          load: (request) => http.load(request),
+          locate: (request) => http.locate!(request),
+        };
+      },
+    ],
+    [
+      "another src",
+      (host: TurboVirtualListElement) =>
+        host.setAttribute("src", `${host.getAttribute("src")}&again=1`),
+    ],
+    [
+      "another list in the element",
+      (host: TurboVirtualListElement) => {
+        const list = host.querySelector("[data-turbo-virtual-list]")!;
+        list.replaceWith(list.cloneNode(true));
+      },
+    ],
+  ] as const) {
+    test(`superseded by ${what}`, async ({ page }) => {
+      const fixture = await openList(page, cards);
+      const { admin, list } = fixture;
+      await goTo(page, "row-500", 25);
+      await watchEvents(page);
+      await admin("bump", { id: "row-501" });
+      await admin("hold");
+      await startRefresh(list);
+      await expect.poll(() => held(fixture)).toBe(1);
+      await list.evaluate(act);
+      // Another list in the element is seen as the element next acts on what has changed.
+      if (what === "another list in the element") {
+        await list.evaluate((host) => host.setAttribute("pin", "[data-turbo-virtual-pin]"));
+      }
+      await expect.poll(() => results(page)).toEqual(["superseded"]);
+      await admin("release");
+      await frames(page, 5);
+      expect(await results(page)).toEqual(["superseded"]);
+      expect(await eventNames(page)).toEqual([]);
+      // Nothing is kept from asking for the page that the refresh read.
+      await goTo(page, "row-501");
+      await expect(fixture.row("row-501").locator(".t")).toHaveText("cards row-501 rev 1");
+      expect(await refreshed(list)).toBe("committed");
+    });
+  }
+
+  test("failed, with one error; the next call works without a retry", async ({ page }) => {
+    const fixture = await openList(page, cards);
+    const { admin, list, row } = fixture;
+    await goTo(page, "row-500", 25);
+    await watchEvents(page);
+    const before = await committed(list);
+    await admin("move", { from: 100, to: 6000 });
+    const next = await admin("state");
+    await admin("fail", { count: 1 });
+    expect(await refreshed(list)).toBe("failed");
+    expect(await events(page)).toEqual([
+      ["error", "list", { offset: 480, error: expect.stringContaining("500") }],
+    ]);
+    expect(await committed(list)).toEqual(before);
+    expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(false);
+    await expectPlace(page, "row-500", 25);
+
+    expect(await refreshed(list)).toBe("committed");
+    expect(await committed(list)).toMatchObject({ version: next.version });
+    await expect(row("row-500")).toHaveAttribute("data-index", "498");
+    expect(await eventNames(page)).toEqual(["error", "refreshed"]);
+  });
+
+  test("failed, for a page that a source of the application has wrong", async ({ page }) => {
+    const fixture = await openList(page, cards);
+    const { list } = fixture;
+    await goTo(page, "row-500", 25);
+    const before = await committed(list);
+    await list.evaluate((host: TurboVirtualListElement) => {
+      const http = host.source!;
+      let isRefreshing = false;
+      const refresh = host.refresh.bind(host);
+      host.refresh = () => {
+        isRefreshing = true;
+        return refresh();
+      };
+      host.source = {
+        async load(request) {
+          const page = await http.load(request);
+          if (!isRefreshing) return page;
+          isRefreshing = false;
+          // Another order, with fewer rows than its count calls for.
+          return { ...page, version: "v-short", rows: page.rows.slice(0, 5) };
+        },
+      };
+    });
+    await expect(fixture.row("row-500").locator(".t")).toBeAttached();
+    await frames(page, 5);
+    await watchEvents(page);
+    expect(await refreshed(list)).toBe("failed");
+    expect(await committed(list)).toEqual(before);
+    expect(await eventNames(page)).toEqual(["error"]);
+    await expectPlace(page, "row-500", 25);
+  });
+
+  test("failed, when it supersedes a morph that waits: the host says again what the list has", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { admin, list, refresh, row } = fixture;
+    await goTo(page, "row-9000");
+    await row("row-9000").locator("input").fill("unsent");
+    await goTo(page, "row-300", 15);
+    await watchEvents(page);
+    const before = await committed(list);
+    await admin("holdlookups");
+    await admin("move", { from: 100, to: 6000 });
+    const next = await admin("state");
+    await refresh();
+    await expect.poll(async () => (await admin("state")).heldLookups).toBe(1);
+    expect(await committed(list)).toEqual({
+      count: before.count,
+      version: before.version,
+      attributes: [String(next.count), next.version],
+    });
+
+    await admin("fail", { count: 1 });
+    expect(await refreshed(list)).toBe("failed");
+    expect(await committed(list)).toEqual(before);
+    await admin("releaselookups");
+    await frames(page, 5);
+    // The morph stays given up, though what came first after it has failed.
+    expect(await committed(list)).toEqual(before);
+    expect(await eventNames(page)).toEqual(["error"]);
+    await expectPlace(page, "row-300", 15);
+    await expect(row("row-9000").locator("input")).toHaveValue("unsent");
+  });
+});
+
+test.describe("the page that a refresh reads", () => {
+  /** A source that holds every page until it is let through, and notes what happens to each. */
+  async function openGated(page: Page) {
+    const fixture = await openList(page, cards);
+    const { list } = fixture;
+    await watchEvents(page);
+    const control = await list.evaluateHandle((host: TurboVirtualListElement) => {
+      const http = host.source!;
+      const state = {
+        log: [] as string[],
+        /** Lets the nth load of all through, with the page as the server has it then. */
+        open: [] as Array<() => void>,
+        fail: [] as Array<() => void>,
+      };
+      window.refreshLog = state.log;
+      const source: PageSource = {
+        async load(request) {
+          const at = state.open.length;
+          state.log.push(`load ${request.offset}`);
+          request.signal.addEventListener("abort", () => state.log.push(`abort ${request.offset}`));
+          // Whether or not it is still wanted: this source does not heed the signal.
+          await new Promise<void>((resolve, reject) => {
+            state.open[at] = resolve;
+            state.fail[at] = () => reject(new Error("down"));
+          });
+          return http.load({ ...request, signal: new AbortController().signal });
+        },
+        locate: (request) => http.locate!(request),
+      };
+      host.source = source;
+      return state;
+    });
+    const log = () => control.evaluate((state) => [...state.log]);
+    return { ...fixture, control, log };
+  }
+
+  test("refresh takes over offset 440", async ({ page }) => {
+    const { list, control, log, row } = await openGated(page);
+    await control.evaluate((state) => state.log.splice(0));
+    // Rows 441 to 460 and on: two pages are wanted, and neither comes.
+    await list.evaluate((host) => {
+      host.scrollTop = 452 * 88;
+    });
+    await expect.poll(log).toEqual(expect.arrayContaining(["load 440", "load 460"]));
+    await frames(page, 5);
+    const first = (await log()).filter((line) => /4[46]0$/.test(line));
+    expect(first).toEqual(["load 440", "load 460"]);
+
+    await startRefresh(list);
+    await frames(page, 5);
+    // The request of scrolling is given up before the refresh asks, and nobody asks beside it.
+    expect((await log()).filter((line) => /4[46]0$/.test(line))).toEqual([
+      "load 440",
+      "load 460",
+      "abort 440",
+      "load 440",
+    ]);
+    // The page that was given up comes all the same, and counts for nothing.
+    await control.evaluate((state) => {
+      const at = state.log.filter((line) => line.startsWith("load")).indexOf("load 440");
+      state.open[at]!();
+    });
+    await frames(page, 5);
+    await expect(row("row-441").locator(".t")).toHaveCount(0);
+    expect(await results(page)).toEqual([null]);
+
+    await control.evaluate((state) => {
+      for (const open of state.open) open();
+    });
+    await expect.poll(() => results(page)).toEqual(["committed"]);
+    await expect(row("row-453").locator(".t")).toHaveText("cards row-453 rev 0");
+    await expect(row("row-461").locator(".t")).toHaveText("cards row-461 rev 0");
+    expect(await eventNames(page)).toEqual(["refreshed"]);
+  });
+
+  test("is asked for by scrolling again, once a refresh has failed to read it", async ({
+    page,
+  }) => {
+    const { list, control, log, row } = await openGated(page);
+    await list.evaluate((host) => {
+      host.scrollTop = 452 * 88;
+    });
+    await expect.poll(log).toEqual(expect.arrayContaining(["load 440", "load 460"]));
+    await control.evaluate((state) => state.log.splice(0));
+    await startRefresh(list);
+    await expect.poll(log).toContain("load 440");
+    const loads = async () => (await log()).filter((line) => line === "load 440").length;
+    expect(await loads()).toBe(1);
+    // The read of the refresh is the last load so far.
+    await control.evaluate((state) => state.fail.at(-1)!());
+    await expect.poll(() => results(page)).toEqual(["failed"]);
+    // Without anything from the reader: one request, which is not the failed one again.
+    await expect.poll(loads).toBe(2);
+    await frames(page, 5);
+    expect(await loads()).toBe(2);
+    expect(await events(page)).toEqual([["error", "list", { offset: 440, error: "Error: down" }]]);
+    await control.evaluate((state) => {
+      for (const open of state.open) open();
+    });
+    await expect(row("row-453").locator(".t")).toHaveText("cards row-453 rev 0");
+    expect(await eventNames(page)).toEqual(["error"]);
+  });
+});

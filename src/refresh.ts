@@ -1,4 +1,5 @@
-import type { PageRow } from "./page-loader.ts";
+import { fitsLayout } from "./layout-limit.ts";
+import type { Page, PageRow } from "./page-loader.ts";
 import type { PendingFocus, PinnedRows } from "./pinned-rows.ts";
 import {
   type Candidates,
@@ -23,6 +24,17 @@ export interface RefreshDetail {
   /** The version of their order. */
   version: string;
 }
+
+/** How a call of `refresh()` ended. */
+export type RefreshResult =
+  /** The list is as the source has it now: its order, and the rows that came. */
+  | { status: "committed" }
+  /** A later refresh, another source, another `src` or another list came first. */
+  | { status: "superseded" }
+  /** The element was not in the document, or left it before the refresh was done. */
+  | { status: "disconnected" }
+  /** The page could not be read, did not fit, or rows that must not be lost were not found. */
+  | { status: "failed" };
 
 /** What the host states after a morph, or after a script has changed it. */
 export interface HostProposal {
@@ -56,6 +68,10 @@ export interface RefreshOptions {
   onTakenOver: () => void;
   /** Called once a refresh has been taken over and rendered. */
   onRefreshed: (detail: RefreshDetail) => void;
+  /** Whether the reader follows the end of a list that opens there. */
+  followsEnd: () => boolean;
+  /** Tells of the page that a refresh could not read. */
+  onError: (offset: number, error: unknown) => void;
   /** Aborted when the element stops. */
   signal: AbortSignal;
 }
@@ -70,8 +86,20 @@ interface Before {
   claim: number;
 }
 
+/** One call of `refresh()`. */
+interface DirectCall {
+  /** The page that it reads, and keeps others from asking for; null before it has one. */
+  offset: number | null;
+  isSettled: boolean;
+  resolve: (result: RefreshResult) => void;
+  /** Ends its read. */
+  abort: AbortController;
+}
+
 /** An order that is to take the place of the one the list has, and what is known of it. */
 interface Proposal extends HostProposal {
+  /** The call that asked for it, when it is `direct`. */
+  call: DirectCall | null;
   /** Where the order comes from: the `host`'s markup, or a page asked for `direct`ly. */
   origin: "host" | "direct";
   /** Counts the proposals of a list. */
@@ -103,20 +131,118 @@ export class Refresh {
   #staged: Element | null = null;
   #proposal: Proposal | null = null;
   #generation = 0;
+  /** The call of `refresh()` that nothing has come of yet. The last refresh to start wins. */
+  #direct: DirectCall | null = null;
+  /** Whether the host is being changed, and the element has not acted on it yet. */
+  #isBatchOpen = false;
+  /** Whether `refresh()` was called since, so that these changes count for nothing. */
+  #ignoresBatch = false;
 
   constructor(options: RefreshOptions) {
     this.#options = options;
     options.signal.addEventListener("abort", () => this.#proposal?.abort.abort());
   }
 
-  /** Notes where the reader is. Only the first call in a refresh counts. */
+  /**
+   * Notes where the reader is, as the host begins to change. Only the first call in a
+   * refresh counts. A call of `refresh()` from before gives way to it.
+   */
   begin(): void {
+    this.#isBatchOpen = true;
+    // Called for in the middle of these changes: it is the later one.
+    if (this.#ignoresBatch) return;
+    const direct = this.#direct;
+    if (direct) {
+      this.#drop();
+      this.#finish(direct, "superseded");
+    }
     this.#before ??= this.#capture();
   }
 
-  /** Whether a refresh has begun, and nothing has come of it yet. */
+  /**
+   * Call when the host has changed, before acting on it. When `refresh()` was called
+   * meanwhile, the host states again what the list has.
+   */
+  endBatch(): void {
+    this.#isBatchOpen = false;
+    if (!this.#ignoresBatch) return;
+    this.#ignoresBatch = false;
+    this.#staged = null;
+    this.#options.reflect();
+  }
+
+  /** Whether the host has begun to change, and nothing has come of it yet. */
   get hasBegun(): boolean {
-    return this.#before !== null;
+    return this.#before !== null && this.#direct === null;
+  }
+
+  /**
+   * Asks the source for the list as it is now: the page where the reader is, which can be
+   * of another order. The list changes as for a morph, and the host then states its count
+   * and version.
+   */
+  direct(): Promise<RefreshResult> {
+    const { reflect, window, signal } = this.#options;
+    let resolve!: (result: RefreshResult) => void;
+    const result = new Promise<RefreshResult>((settle) => {
+      resolve = settle;
+    });
+    const call: DirectCall = {
+      offset: null,
+      isSettled: false,
+      resolve,
+      abort: new AbortController(),
+    };
+    const previous = this.#direct;
+    const isInBatch = this.#isBatchOpen;
+    const hadHost = this.#before !== null && previous === null;
+    this.#generation++;
+    // In place before anyone is told: whoever listens finds this call the one that counts.
+    this.#drop();
+    this.#direct = call;
+    if (isInBatch) this.#ignoresBatch = true;
+    if (previous) this.#finish(previous, "superseded");
+    if (!this.#isLive(call)) return result;
+    // What a morph or a script had stated counts for nothing now.
+    if (hadHost && !isInBatch) reflect();
+    if (isInBatch) {
+      // Not before the host is done changing.
+      queueMicrotask(() => void this.#read(call));
+    } else {
+      void this.#read(call);
+    }
+    if (!signal.aborted && !isInBatch) window.render();
+    return result;
+  }
+
+  /**
+   * Call when the element stops, before anything is aborted: the call of `refresh()` that
+   * is under way ends for that reason, whatever those who listen do next.
+   */
+  stop(status: "disconnected" | "superseded"): void {
+    const direct = this.#direct;
+    // What a morph brought stays: a list that starts anew for another `src` opens with it.
+    const staged = this.#staged;
+    this.#drop();
+    this.#staged = staged;
+    if (direct) this.#finish(direct, status);
+  }
+
+  /**
+   * Call when pages come from another source. A call of `refresh()` ends, as what it read
+   * is from the source that is gone. What the host has stated stays, and is asked for anew.
+   */
+  sourceChanged(): void {
+    const direct = this.#direct;
+    if (direct) {
+      this.#drop();
+      this.#finish(direct, "superseded");
+      return;
+    }
+    const proposal = this.#proposal;
+    if (!proposal) return;
+    proposal.hasFailed = false;
+    if (proposal.blocked) void this.#advance(proposal);
   }
 
   /** The list element received and not yet taken over. */
@@ -200,6 +326,7 @@ export class Refresh {
     previous?.abort.abort();
     const proposal: Proposal = {
       ...host,
+      call: null,
       origin: "host",
       generation: ++this.#generation,
       order,
@@ -218,17 +345,136 @@ export class Refresh {
     return this.#proposal === proposal && !this.#options.signal.aborted;
   }
 
-  /** Ends `proposal`, if it is still the one, and all that was noted for it. */
+  /** Whether `call` is still the refresh that counts. */
+  #isLive(call: DirectCall): boolean {
+    return this.#direct === call && !call.isSettled && !this.#options.signal.aborted;
+  }
+
+  /**
+   * Ends `proposal`, if it is still the one, and all that was noted for it. The call that
+   * asked for it has failed.
+   */
   #end(proposal: Proposal | null): void {
     if (proposal !== this.#proposal) return;
+    const { window, signal } = this.#options;
+    const call = proposal?.call ?? null;
+    const wasPaused = this.#drop();
+    if (call) this.#finish(call, "failed");
+    if ((wasPaused || call) && !signal.aborted) window.render();
+  }
+
+  /**
+   * Forgets the refresh that is under way, of either kind, and has the source asked again
+   * for the list as it is. Settles nothing.
+   *
+   * @returns Whether the source was not asked meanwhile. The caller renders.
+   */
+  #drop(): boolean {
+    const { pages } = this.#options;
+    const proposal = this.#proposal;
     this.#proposal = null;
     this.#before = null;
     this.#staged = null;
+    this.#direct = null;
     proposal?.abort.abort();
-    const { pages, window, signal } = this.#options;
-    if (!pages.isPaused) return;
-    pages.resume();
-    if (!signal.aborted) window.render();
+    const wasPaused = pages.isPaused;
+    if (wasPaused) pages.resume();
+    return wasPaused;
+  }
+
+  /**
+   * Settles `call`, once. The outcome is on record before anyone is told that its read
+   * has ended: whatever they do then cannot change it.
+   */
+  #finish(call: DirectCall, status: RefreshResult["status"]): void {
+    if (call.isSettled) return;
+    call.isSettled = true;
+    if (this.#direct === call) this.#direct = null;
+    call.resolve({ status });
+    if (call.offset !== null) this.#options.pages.release(call.offset);
+    if (status !== "committed") call.abort.abort();
+  }
+
+  /** The page that a refresh reads first: where the reader is. */
+  #offsetToRead(before: Before): number {
+    const { pages, position, followsEnd } = this.#options;
+    const { order } = pages;
+    if (order.size === 0) return 0;
+    if (followsEnd()) return pages.pageOf(order.size - 1);
+    const last = position.last;
+    const index = before.place?.index ?? (last ? order.indexOf(last.key) : undefined) ?? 0;
+    return pages.pageOf(Math.min(Math.max(0, index), order.size - 1));
+  }
+
+  /** Reads the page for `call`, and proposes the order that it is of. */
+  async #read(call: DirectCall): Promise<void> {
+    if (!this.#isLive(call)) return;
+    const { pages, followsEnd, onError, window, signal } = this.#options;
+    const before = (this.#before = this.#capture());
+    const followed = followsEnd();
+    let offset = this.#offsetToRead(before);
+    let page: Page;
+    for (let reads = 1; ; reads++) {
+      call.offset = offset;
+      // First, so that no render asks for it in between; then its request is given up.
+      pages.reserve(offset);
+      // Whoever was told of that can have called `refresh()` again.
+      if (!this.#isLive(call)) return;
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- the end of the list is known only from the first
+        page = await pages.read(offset, call.abort.signal);
+        if (!fitsLayout(page.count)) {
+          throw new RangeError(`A list of ${page.count} rows is too long to lay out`);
+        }
+      } catch (error) {
+        if (!this.#isLive(call)) return;
+        this.#drop();
+        this.#finish(call, "failed");
+        onError(offset, error);
+        // The page is anyone's again, if it is still wanted.
+        if (!signal.aborted) window.render();
+        return;
+      }
+      if (!this.#isLive(call)) return;
+      // The end has moved: its last page is where a reader who follows it is.
+      const last = pages.pageOf(Math.max(0, page.count - 1));
+      if (!followed || !followsEnd() || last === offset || reads > 2) break;
+      pages.release(offset);
+      offset = last;
+    }
+    let order: SparseOrder | null;
+    try {
+      order = pages.stage(page.count, page.version, page.rows, page.offset);
+    } catch (error) {
+      order = null;
+      onError(offset, error);
+    }
+    if (!this.#isLive(call)) return;
+    if (!order) {
+      // Cannot be under the version that it names: the list is stale, and stays.
+      this.#drop();
+      this.#finish(call, "failed");
+      if (!signal.aborted) window.render();
+      return;
+    }
+    const proposal: Proposal = {
+      count: page.count,
+      version: page.version,
+      rows: page.rows,
+      offset: page.offset,
+      list: null,
+      call,
+      origin: "direct",
+      generation: this.#generation,
+      order,
+      missing: new Set(),
+      asked: new Set(),
+      hasFailed: false,
+      blocked: null,
+      abort: new AbortController(),
+    };
+    this.#proposal = proposal;
+    void this.#advance(proposal);
   }
 
   /**
@@ -249,6 +495,11 @@ export class Refresh {
       // It has to wait: pages and lookups of the order that is left would tell of another
       // version meanwhile. One that is taken over at once gives them up as it does.
       if (proposal.order !== pages.order) pages.pause();
+      if (result.status === "deferred" && proposal.hasFailed && proposal.call) {
+        // The call has an answer to give: it could not find what must not be lost.
+        this.#end(proposal);
+        return;
+      }
       if (result.status === "deferred") {
         proposal.blocked = proposal.hasFailed ? "failed" : "deferred";
         // What could not be found out leaves the list as it is, and the host says so.
@@ -349,6 +600,8 @@ export class Refresh {
         this.#before = null;
         this.#staged = null;
         isCommitted = true;
+        // On record from here on: nothing that anyone does next can undo it.
+        if (proposal.call) this.#finish(proposal.call, "committed");
 
         pins.release(result.released);
         // Nothing is carried in a hidden list, which has lost focus to being hidden.
@@ -384,6 +637,8 @@ export class Refresh {
     if (isCommitted) {
       // The rows in view are asked for again, whether or not anything has moved.
       if (!signal.aborted) window.render();
+      // What a call of `refresh()` brought, the host states from now on.
+      if (proposal.call) options.reflect();
       options.onRefreshed({ count: proposal.count, version: proposal.version });
     }
     return isSettled;

@@ -56,6 +56,7 @@ test("the types cover the element and its page source", async () => {
     "PageSource",
     "Place",
     "RefreshDetail",
+    "RefreshResult",
     "RevealAlign",
     "RevealOptions",
     "RowLocation",

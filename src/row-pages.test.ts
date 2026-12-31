@@ -630,3 +630,74 @@ describe("RowPages.locate in a proposed order", () => {
     expect(target.order.indexOf("b")).toBeUndefined();
   });
 });
+
+describe("RowPages reservation for a refresh", () => {
+  test("a reserved page is not asked for by rendering, and its request is given up", () => {
+    const { pages, requests, offsets } = setup();
+    pages.want([440, 460]);
+    expect(offsets()).toEqual([440, 460]);
+    pages.reserve(440);
+    expect(requests[0]!.signal.aborted).toBe(true);
+    expect(requests[1]!.signal.aborted).toBe(false);
+    pages.want([440, 460]);
+    pages.want([440, 460]);
+    expect(offsets()).toEqual([440, 460]);
+  });
+
+  test("a page that is released is asked for again when it is wanted", () => {
+    const { pages, offsets } = setup();
+    pages.reserve(440);
+    pages.want([440]);
+    expect(offsets()).toEqual([]);
+    pages.release(440);
+    pages.want([440]);
+    expect(offsets()).toEqual([440]);
+  });
+
+  test("releasing another offset than the reserved one leaves the reservation", () => {
+    const { pages, offsets } = setup();
+    pages.reserve(440);
+    pages.release(460);
+    pages.want([440]);
+    expect(offsets()).toEqual([]);
+  });
+
+  test("the read of a refresh asks as scrolling does, and is not taken for a page", async () => {
+    const { pages, requests, answers, onChange, onStale } = setup();
+    answers.push(page(440, { version: "v8" }));
+    const signal = new AbortController().signal;
+    const read = await pages.read(440, signal);
+    expect(read.version).toBe("v8");
+    expect(Object.keys(requests[0]!).toSorted()).toEqual(["limit", "offset", "signal"]);
+    expect(requests[0]).toMatchObject({ offset: 440, limit: PAGE_SIZE, signal });
+    // Nothing of it counts by itself: the refresh decides.
+    expect(pages.version).toBe("v7");
+    expect(pages.order.at(440)).toBeUndefined();
+    expect(onStale).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  test("a read that fails is no failed page: the page is asked for when wanted", async () => {
+    const { pages, answers, offsets, onError } = setup();
+    answers.push(new Error("down"));
+    await expect(pages.read(440, new AbortController().signal)).rejects.toThrow("down");
+    expect(onError).not.toHaveBeenCalled();
+    pages.want([440]);
+    expect(offsets()).toEqual([440, 440]);
+  });
+
+  test("a read of a page with too few rows for its count is rejected", async () => {
+    const { pages, answers } = setup();
+    answers.push(page(440, { rows: rows(441, 450), version: "v8" }));
+    await expect(pages.read(440, new AbortController().signal)).rejects.toThrow(TypeError);
+  });
+
+  test("a read beyond the end of what the list has become brings no rows", async () => {
+    const { pages, answers } = setup();
+    answers.push({ rows: [], count: 100, offset: 440, version: "v8" });
+    await expect(pages.read(440, new AbortController().signal)).resolves.toMatchObject({
+      count: 100,
+      rows: [],
+    });
+  });
+});

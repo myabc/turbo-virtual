@@ -12,7 +12,7 @@ import {
 import { DEFAULT_PIN, PinnedRows } from "./pinned-rows.ts";
 import type { Place } from "./place.ts";
 import { ReaderPosition, type RevealOptions } from "./reader-position.ts";
-import { Refresh } from "./refresh.ts";
+import { Refresh, type RefreshResult } from "./refresh.ts";
 import { parseRow, Renderer } from "./renderer.ts";
 import { RowPages } from "./row-pages.ts";
 import { RowWindow } from "./row-window.ts";
@@ -99,7 +99,9 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#customSource = source;
     if (!this.#running) return;
     this.#pages.sourceChanged();
-    this.#window.render();
+    this.#refresh.sourceChanged();
+    // Whoever heard of that can have taken the list out.
+    if (this.#running) this.#window.render();
   }
 
   /** The reader's place as last recorded. A copy: the element goes on using its own. */
@@ -165,6 +167,22 @@ export class TurboVirtualListElement extends HTMLElement {
   }
 
   /**
+   * Asks the source for the list as it is now, and takes that over with the reader left in
+   * place: another count and order, and the rows where the reader is. The other rows are
+   * fetched again as they are needed. For a change that only the list shows; when the page
+   * around it has changed too, refresh that instead.
+   *
+   * @returns How this call ended. It never rejects. A call that has to wait for a row
+   * that is pinned or has focus, and cannot be looked up, settles once that row is let go
+   * of. `turbo-virtual:refreshed` is fired when the list has changed.
+   */
+  refresh(): Promise<RefreshResult> {
+    if (!this.#connected) return Promise.resolve({ status: "disconnected" });
+    if (!this.#running) return Promise.resolve({ status: "failed" });
+    return this.#refresh.direct();
+  }
+
+  /**
    * Requests pages again that failed to load, each once its rows are near the viewport.
    * A `turbo-virtual:error` event has told of each failure.
    */
@@ -197,7 +215,7 @@ export class TurboVirtualListElement extends HTMLElement {
   disconnectedCallback(): void {
     this.#connected = false;
     document.removeEventListener("DOMContentLoaded", this.#startParsed);
-    this.#stop();
+    this.#stop("disconnected");
   }
 
   attributeChangedCallback(name: string): void {
@@ -243,11 +261,14 @@ export class TurboVirtualListElement extends HTMLElement {
       // Another `src` is another list, which opens afresh in any case.
       if (replaced && isMorphed && isSameList) this.#warnOfReplacedList();
       if (restart) {
-        this.#stop();
-        this.#start();
+        this.#stop("superseded");
+        // Whoever was told that the old list has ended can have started the new one, or
+        // have taken the element out.
+        if (this.#connected && !this.#running) this.#start();
         return;
       }
       const refresh = this.#refresh;
+      refresh.endBatch();
       // A morph of the host has turned it on again, and the new order can be a while in
       // coming: until then the browser would scroll for what other lists do above.
       if (isMorphed) this.#turnOffScrollAnchoring();
@@ -437,6 +458,8 @@ export class TurboVirtualListElement extends HTMLElement {
       // A morph of the host has turned it on again.
       onTakenOver: () => this.#turnOffScrollAnchoring(),
       onRefreshed: (detail) => reportRefreshed(this, detail),
+      followsEnd: () => this.#opensAtEnd && this.#position.isAtEdge,
+      onError: (offset, error) => reportLoadError(this, { offset, error }),
       signal,
     });
     const disconnectTurbo = connectTurbo(this, list, {
@@ -533,16 +556,29 @@ export class TurboVirtualListElement extends HTMLElement {
     yield* this.#refresh.keys();
   }
 
-  #stop(): void {
-    if (!this.#running) return;
+  /**
+   * Ends the run of the element.
+   *
+   * @param reason - Why: the element has left the document, or another list takes over
+   * while it is in it. What a call of `refresh()` answers that was under way.
+   */
+  #stop(reason: "disconnected" | "superseded"): void {
+    const running = this.#running;
+    if (!running) return;
     // Read before aborting: aborting closes RowWindow, after which isAtEdge only
     // answers its last recorded value.
     this.#wasAtEdge = this.#position.isAtEdge;
     this.#returnsToStart &&= !this.#window.isOpen;
-    this.#running.abort();
+    // Whoever is told of the end can put the element back, which starts it anew: what is
+    // ended here is this run alone.
+    const refresh = this.#refresh;
+    const position = this.#position;
+    const pages = this.#pages;
     this.#running = null;
-    this.#position.release();
-    this.#pages.reset();
+    refresh.stop(reason);
+    running.abort();
+    position.release();
+    pages.reset();
   }
 
   /** Takes the rows of another `src` out, and puts in those that a morph brought for this one. */
