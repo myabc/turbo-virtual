@@ -26,10 +26,20 @@ export class RowCache {
     return entry.html;
   }
 
-  /** Stores a row's HTML as fresh and not dirty. */
-  set(key: string, html: string): void {
+  /** Number of rows held. */
+  get size(): number {
+    return this.#entries.size;
+  }
+
+  /** The keys of the rows held. Does not count as use. */
+  keys(): IterableIterator<string> {
+    return this.#entries.keys();
+  }
+
+  /** Stores a row's HTML as not dirty, and as fresh unless it is said to be `stale`. */
+  set(key: string, html: string, stale = false): void {
     this.#entries.delete(key);
-    this.#entries.set(key, { html, stale: false, dirty: false });
+    this.#entries.set(key, { html, stale, dirty: false });
     for (const oldest of this.#entries.keys()) {
       if (this.#entries.size <= this.limit) break;
       this.#entries.delete(oldest);

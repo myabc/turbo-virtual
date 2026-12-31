@@ -1,4 +1,4 @@
-import { type Place, readPlace, TOLERANCE } from "./place.ts";
+import { type Place, type ReaderPlace, readPlace, TOLERANCE } from "./place.ts";
 import type { RevealAlign, RowWindow, ScrollNotice } from "./row-window.ts";
 import type { Scroller } from "./scroller.ts";
 
@@ -56,7 +56,9 @@ export class ReaderPosition {
   readonly #scroller: Scroller;
   readonly #window: RowWindow;
   /** Recorded after every render and on every scroll event. */
-  #last: Place | null = null;
+  #last: ReaderPlace | null = null;
+  /** Who had the scroller when that was recorded. */
+  #lastClaim = 0;
   /** Whether the reader was at the anchor edge after the last render or scroll. */
   #lastAtEdge = true;
   /** A restore in progress. */
@@ -89,9 +91,37 @@ export class ReaderPosition {
     }
   }
 
-  /** The reader's place as last recorded. */
+  /** The reader's place as last recorded; null also while nobody knows the row at the top. */
   get last(): Place | null {
+    const last = this.#last;
+    return last?.key === undefined ? null : last;
+  }
+
+  /** The reader's place as last recorded, by its index where nobody knows the row at the top. */
+  get lastSeen(): ReaderPlace | null {
     return this.#last;
+  }
+
+  /**
+   * Whether the reader is to stay as far into the row at `index` as they are, when a row
+   * with content takes the place of the placeholder there: only while they are still where
+   * they were last seen, in that placeholder, away from the edge where the list opens, and
+   * nobody has taken the scroller since, nor is a place or a reveal being sought. Not where
+   * another list has brought the scroller: what is below the edge is then what was sought,
+   * and stays where it is only when the row grows upwards.
+   */
+  keepsOffsetIn(index: number): boolean {
+    const last = this.#last;
+    return (
+      last !== null &&
+      last.key === undefined &&
+      last.index === index &&
+      !this.#lastAtEdge &&
+      this.#pending === null &&
+      this.#reveal === null &&
+      this.#lastClaim === this.#scroller.claim &&
+      !this.#scroller.isTakenFrom(this)
+    );
   }
 
   /** Whether there is no window to work out, as the scroller has no height. */
@@ -111,14 +141,15 @@ export class ReaderPosition {
    */
   get current(): Place | null {
     const pending = this.#pending;
-    const last = this.#last;
+    const last = this.last;
     const lastAtEdge = this.#lastAtEdge;
     if (!this.#window.isOpen || this.#window.isHidden) return pending ?? (lastAtEdge ? null : last);
     if (pending && !this.#hasReaderMoved()) return pending;
     if (this.isAtEdge) return null;
     // A morph that has changed what is above the list has moved the rows already.
     if (Math.abs(this.#scroller.offset - this.#recordedAt) <= 1) return last;
-    return readPlace(this.#options.list, this.#scroller);
+    const read = readPlace(this.#options.list, this.#scroller);
+    return read?.key === undefined ? null : read;
   }
 
   /** Whether the reader is at the edge where the list opens. */
@@ -137,7 +168,11 @@ export class ReaderPosition {
       this.release();
     }
     this.#lastAtEdge = this.#isAtEdge() || (this.#lastAtEdge && !moved);
-    if (source === "event") this.#record();
+    // In a placeholder that nobody knows the row of, the place is what is kept when its
+    // row comes, and that can be before the event for this scrolling does.
+    if (source === "event" || (moved && this.#last !== null && this.#last.key === undefined)) {
+      this.#record();
+    }
   }
 
   /** Starts revealing a row. Every render from now on brings it closer. */
@@ -234,6 +269,7 @@ export class ReaderPosition {
 
   #record(): void {
     this.#last = readPlace(this.#options.list, this.#scroller);
+    this.#lastClaim = this.#scroller.claim;
     this.#recordedAt = this.#scroller.offset;
   }
 

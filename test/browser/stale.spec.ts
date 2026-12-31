@@ -1719,26 +1719,6 @@ for (const [name, version] of [
   });
 }
 
-test("a custom source with a null version can update rows without making the list stale", async ({
-  page,
-}) => {
-  const fixture = await openList(page);
-  await fixture.admin("bump", { id: "row-4" });
-  await watch(page);
-  await fixture.list.evaluate((host: TurboVirtualListElement) => {
-    const original = host.source!;
-    host.source = {
-      async load(request) {
-        return { ...(await original.load(request)), version: null };
-      },
-    };
-  });
-
-  await expect(text(fixture, "row-4")).toHaveText("cards row-4 rev 1");
-  expect(await seen(page)).toEqual([]);
-  expect(await fixture.list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(false);
-});
-
 test("a custom source with a different string version still makes the list stale", async ({
   page,
 }) => {
@@ -1748,7 +1728,7 @@ test("a custom source with a different string version still makes the list stale
     const original = host.source!;
     host.source = {
       async load(request) {
-        return { ...(await original.load(request)), version: "" };
+        return { ...(await original.load(request)), version: "another" };
       },
     };
   });
@@ -1781,11 +1761,17 @@ test("a response from before a refresh is discarded", async ({ page }) => {
   expect(await seen(page)).toEqual([]);
 });
 
-test("keys answers the order of the list", async ({ page }) => {
+test("count and version answer the order of the list", async ({ page }) => {
   const { admin, list, refresh } = await openList(page);
-  const { keys } = await admin("move", { from: 1500, to: 10 });
+  const read = () =>
+    list.evaluate((host: TurboVirtualListElement) => ({
+      count: host.count,
+      version: host.version,
+    }));
+  const before = await admin("state");
+  expect(await read()).toEqual({ count: before.count, version: before.version });
+  await admin("remove", { id: "row-1500" });
+  const { count, version } = await admin("state");
   await refresh();
-  await expect
-    .poll(() => list.evaluate((host: TurboVirtualListElement) => host.keys))
-    .toEqual(keys);
+  await expect.poll(read).toEqual({ count, version });
 });

@@ -428,15 +428,21 @@ for (const change of ["moves", "removes"] as const) {
               load(request) {
                 if (!isCatchingUp) return server.load(request);
                 isCatchingUp = false;
-                const keyThen = host.keys[10];
+                const keyThen = host.querySelector(
+                  ':scope > [data-turbo-virtual-list] > [data-index="10"]',
+                )?.id;
                 // In place, which stops the list and starts it anew.
                 if (change === "moves") host.parentElement!.insertBefore(host, host.nextSibling);
                 else host.remove();
-                void other
-                  .reveal("t-row-100")
-                  .then((row) =>
-                    resolve({ id: row?.id ?? null, keyThen, keyAfter: host.keys[10] }),
-                  );
+                void other.reveal("t-row-100").then((row) =>
+                  resolve({
+                    id: row?.id ?? null,
+                    keyThen,
+                    keyAfter: host.querySelector(
+                      ':scope > [data-turbo-virtual-list] > [data-index="10"]',
+                    )?.id,
+                  }),
+                );
                 return server.load(request);
               },
             };
@@ -471,7 +477,9 @@ test("a list that its source moves as it catches up can be revealed in", async (
           load(request) {
             if (!isCatchingUp) return server.load(request);
             isCatchingUp = false;
-            const keyThen = host.keys[10];
+            const keyThen = host.querySelector(
+              ':scope > [data-turbo-virtual-list] > [data-index="10"]',
+            )?.id;
             host.parentElement!.insertBefore(host, host.nextSibling);
             void host.reveal("row-900").then((row) => resolve({ id: row?.id ?? null, keyThen }));
             return server.load(request);

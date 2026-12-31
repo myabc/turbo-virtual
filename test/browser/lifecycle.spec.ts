@@ -8,6 +8,7 @@ import {
   place,
   refreshRows,
   rowRequests,
+  serverKeys,
   toEnd,
 } from "./helpers.ts";
 
@@ -32,18 +33,15 @@ const placeholders = (page: Page) => page.locator("#rows > .placeholder");
 /** Waits until every mounted row has content and is the one its `data-index` says. */
 async function expectRealRows(page: Page): Promise<void> {
   await expect(placeholders(page)).toHaveCount(0);
-  const mounted = await page.locator("#list").evaluate((host) => {
-    const keys = host
-      .getAttribute("keys")!
-      .split(/[\t\n\f\r ]+/)
-      .filter(Boolean);
-    return [...host.querySelectorAll("#rows > *")].map((row) => ({
-      id: row.id,
-      expected: keys[Number(row.getAttribute("data-index") ?? NaN)],
-    }));
-  });
+  const mounted = await page
+    .locator("#rows > *")
+    .evaluateAll((rows) =>
+      rows.map((row) => ({ id: row.id, index: Number(row.getAttribute("data-index") ?? NaN) })),
+    );
+  // The order is the server's to tell: the page has none of it.
+  const keys = await serverKeys(page);
   expect(mounted.length).toBeGreaterThan(0);
-  expect(mounted.map((row) => row.id)).toEqual(mounted.map((row) => row.expected));
+  expect(mounted.map((row) => row.id)).toEqual(mounted.map((row) => keys[row.index]));
 }
 
 /** Waits until the list is at row-1, below whatever precedes it in the scroller. */
@@ -244,13 +242,13 @@ test("starts when defined before the parser has reached its children", async ({ 
   expect(consoleErrors).toEqual([]);
 });
 
-test("an element that has not started has no keys and no place", async ({ page }) => {
+test("an element that has not started has no rows, no version and no place", async ({ page }) => {
   await openList(page);
   const answers = await page.evaluate(() => {
-    const { keys, place, stale } = document.createElement("turbo-virtual-list");
-    return { keys, place, stale };
+    const { count, version, place, stale } = document.createElement("turbo-virtual-list");
+    return { count, version, place, stale };
   });
-  expect(answers).toEqual({ keys: [], place: null, stale: false });
+  expect(answers).toEqual({ count: 0, version: null, place: null, stale: false });
 });
 
 test("moving the element keeps it working", async ({ page }) => {

@@ -120,3 +120,57 @@ describe("RowHeights.reset", () => {
     expect(heights.movesReader(0)).toBe(false);
   });
 });
+
+describe("RowHeights.keepOffsetIn", () => {
+  /** The reader is 12 px into the second row; the first is wholly above. */
+  const rendered = (): RenderedRow[] => [
+    { index: 450, start: MARGIN + 900, end: MARGIN + 988 },
+    { index: 451, start: MARGIN + 988, end: MARGIN + 1076 },
+  ];
+
+  test("a row that takes the place of a placeholder under the reader does not push them on", () => {
+    const heights = new RowHeights(() => 1000);
+    heights.rendered(rendered(), MARGIN);
+    heights.keepOffsetIn(451);
+    heights.measure(createRow(), fallback);
+    // It grows from 88 to 320 px, and the reader stays 12 px into it.
+    expect(heights.movesReader(451)).toBe(false);
+    // A row above that changes with it still moves the reader by all it changes.
+    heights.measure(createRow(), fallback);
+    expect(heights.movesReader(450)).toBe(true);
+  });
+
+  test("without it the first measurement moves the reader as before", () => {
+    const heights = new RowHeights(() => 1000);
+    heights.rendered(rendered(), MARGIN);
+    heights.measure(createRow(), fallback);
+    expect(heights.movesReader(451)).toBe(true);
+  });
+
+  test("holds for one render", () => {
+    const heights = new RowHeights(() => 1000);
+    heights.rendered(rendered(), MARGIN);
+    heights.keepOffsetIn(451);
+    heights.rendered(rendered(), MARGIN);
+    heights.measure(createRow(), fallback);
+    expect(heights.movesReader(451)).toBe(true);
+  });
+
+  test("is dropped with the order", () => {
+    const heights = new RowHeights(() => 1000);
+    heights.rendered(rendered(), MARGIN);
+    heights.keepOffsetIn(451);
+    heights.reset();
+    heights.rendered(rendered(), MARGIN);
+    heights.measure(createRow(), fallback);
+    expect(heights.movesReader(451)).toBe(true);
+  });
+
+  test("leaves a row alone that the reader is not in", () => {
+    const heights = new RowHeights(() => 1000);
+    heights.rendered(rendered(), MARGIN);
+    heights.keepOffsetIn(450);
+    heights.measure(createRow(), fallback);
+    expect(heights.movesReader(450)).toBe(true);
+  });
+});

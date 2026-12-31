@@ -75,4 +75,24 @@ describe("RowCache", () => {
     expect(c.get("a")).toBeUndefined();
     expect(c.get("c")).toBe("C");
   });
+
+  test("lists its keys without counting that as use", () => {
+    const cache = new RowCache(2);
+    cache.set("a", "A");
+    cache.set("b", "B");
+    expect([...cache.keys()]).toEqual(["a", "b"]);
+    expect(cache.size).toBe(2);
+    cache.set("c", "C");
+    // Had listing counted as use of a, b would have gone.
+    expect([...cache.keys()]).toEqual(["b", "c"]);
+  });
+
+  test("stores a row as stale when told so", () => {
+    const cache = new RowCache();
+    cache.set("a", "A", true);
+    expect(cache.get("a")).toBe("A");
+    expect(cache.isFresh("a")).toBe(false);
+    cache.set("a", "A2");
+    expect(cache.isFresh("a")).toBe(true);
+  });
 });

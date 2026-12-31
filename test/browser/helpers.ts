@@ -38,6 +38,10 @@ export interface ListOptions {
   heightProfile?: HeightProfile;
   /** One height in px for every row, which the list also takes as its estimate. */
   rowHeight?: number;
+  /** Rows that the page has inline, at the edge where the list opens. Default one page of them. */
+  inline?: number;
+  /** The number of one row that is 320 px high, whatever the others are. */
+  tall?: number;
 }
 
 export interface Fixture {
@@ -52,7 +56,7 @@ export interface Fixture {
   stream: (action: string, target: string, html?: string, attributes?: string) => Promise<void>;
   /** Polls until the server has built `n` `/rows` responses from its current state. */
   heldRequests: (n: number) => Promise<void>;
-  /** The host's keys equal the server's order. */
+  /** The list has the server's count and version, and every mounted row is where the server has it. */
   expectKeysMatchServer: () => Promise<void>;
 }
 
@@ -73,6 +77,8 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
     turbo = true,
     heightProfile,
     rowHeight,
+    inline,
+    tall,
   } = options;
   const session = randomUUID();
 
@@ -97,6 +103,8 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
   if (!turbo) query.set("turbo", "0");
   if (heightProfile) query.set("hp", heightProfile);
   if (rowHeight) query.set("rh", String(rowHeight));
+  if (inline !== undefined) query.set("inline", String(inline));
+  if (tall) query.set("tall", String(tall));
   await page.goto(`${base ? "/nested/list" : "/"}?${query}`);
   await page.waitForFunction(
     (turbo) =>
@@ -167,10 +175,23 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
     },
 
     async expectKeysMatchServer() {
-      const { keys } = await admin("state");
-      const tokens = async () =>
-        ((await list.getAttribute("keys")) ?? "").match(/[^\t\n\f\r ]+/g) ?? [];
-      await expect.poll(tokens).toEqual(keys);
+      const { keys, count, version } = await admin("state");
+      // The order stays here: the page gets none of it.
+      const read = () =>
+        list.evaluate((host: TurboVirtualListElement) => ({
+          count: host.count,
+          version: host.version,
+          rows: [...host.querySelectorAll(":scope > [data-turbo-virtual-list] > [id]")].map(
+            (row) => [row.id, Number(row.getAttribute("data-index"))] as const,
+          ),
+        }));
+      await expect
+        .poll(async () => {
+          const { rows, ...order } = await read();
+          const misplaced = rows.filter(([id, index]) => keys[index] !== id);
+          return { ...order, misplaced };
+        })
+        .toEqual({ count, version, misplaced: [] });
     },
   };
 }
@@ -276,9 +297,24 @@ export async function handFocusBack(page: Page, key: string): Promise<void> {
 }
 
 interface MountedRow {
+  /** Of a placeholder, the key that the server has at its index now; empty when it has none. */
   key: string;
   top: number;
   bottom: number;
+}
+
+/** The server's order for the list `listId` of the page, which the page itself never gets. */
+export async function serverKeys(page: Page, listId = "list"): Promise<string[]> {
+  const { searchParams } = new URL(page.url());
+  const twin = searchParams.get("twin") === "1";
+  const kind = twin
+    ? listId === "list"
+      ? "cards"
+      : "thread"
+    : (searchParams.get("kind") ?? "cards");
+  const query = new URLSearchParams({ s: searchParams.get("s") ?? "default", kind, op: "state" });
+  const response = await page.request.get(`/admin?${query}`);
+  return ((await response.json()) as AdminReply).keys;
 }
 
 interface Measurement {
@@ -288,9 +324,12 @@ interface Measurement {
   rows: MountedRow[];
 }
 
-/** Reads the list from the DOM alone, so it does not depend on the element's own record. */
-function measure(page: Page, listId: string): Promise<Measurement> {
-  return page.evaluate((listId) => {
+/**
+ * Reads the list from the DOM alone, so it does not depend on the element's own record.
+ * A placeholder is named by the row that the server has where it stands.
+ */
+async function measure(page: Page, listId: string): Promise<Measurement> {
+  const { top, bottom, rows } = await page.evaluate((listId) => {
     const host = document.getElementById(listId)!;
     const scroller = host.getAttribute("scroller");
     let top = 0;
@@ -300,16 +339,25 @@ function measure(page: Page, listId: string): Promise<Measurement> {
       top = box.getBoundingClientRect().top + box.clientTop;
       bottom = top + box.clientHeight;
     }
-    const keys = (host.getAttribute("keys") ?? "").split(/[\t\n\f\r ]+/).filter(Boolean);
     const list = host.querySelector(":scope > [data-turbo-virtual-list]")!;
     const rows = [...list.children].map((row) => {
       const rect = row.getBoundingClientRect();
-      // Placeholders have no id; their position names them.
-      const key = row.id || (keys[Number(row.getAttribute("data-index") ?? NaN)] ?? "");
-      return { key, top: rect.top, bottom: rect.bottom };
+      const index = Number(row.getAttribute("data-index") ?? NaN);
+      return { key: row.id, index, top: rect.top, bottom: rect.bottom };
     });
     return { top, bottom, rows };
   }, listId);
+  // Placeholders have no id; their position names them.
+  const keys = rows.some((row) => row.key === "") ? await serverKeys(page, listId) : [];
+  return {
+    top,
+    bottom,
+    rows: rows.map(({ key, index, top, bottom }) => ({
+      key: key || (keys[index] ?? ""),
+      top,
+      bottom,
+    })),
+  };
 }
 
 /** Top visible row (real or placeholder) and its distance in px above the scroller's top edge. */
@@ -466,9 +514,10 @@ export async function toEnd(page: Page, listId = "list"): Promise<void> {
           ? element.getBoundingClientRect().top + element.clientTop + element.clientHeight
           : window.innerHeight;
 
-        const keys = (host.getAttribute("keys") ?? "").split(/[\t\n\f\r ]+/).filter(Boolean);
+        const count = Number(host.getAttribute("count"));
         const list = host.querySelector(":scope > [data-turbo-virtual-list]")!;
-        const last = document.getElementById(keys.at(-1) ?? "");
+        // The last row, once it is there with its content.
+        const last = list.querySelector(`:scope > [id][data-index="${count - 1}"]`);
         const delta = (last ?? list).getBoundingClientRect().bottom - bottom;
         // A short list cannot reach the bottom edge from above.
         const there = Math.abs(delta) <= 1 || (delta < 0 && scroller.scrollTop === 0);

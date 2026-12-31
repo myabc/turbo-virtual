@@ -94,7 +94,9 @@ function profileHeight(profile: HeightProfile, n: number): number {
 
 function rowStyle(list: List, item: Item, shape?: Shape): string {
   const fixed =
-    shape?.rowHeight ?? (shape?.heightProfile && profileHeight(shape.heightProfile, item.n));
+    (shape?.tall === item.n ? 320 : null) ??
+    shape?.rowHeight ??
+    (shape?.heightProfile && profileHeight(shape.heightProfile, item.n));
   if (fixed) return ` style="height:${fixed}px;overflow:hidden"`;
   const height = 40 + ((item.n * 7919) % 8) * 45;
   return list.kind === "cards" ? "" : ` style="min-height:${height}px"`;
@@ -112,9 +114,9 @@ function rowHtml(list: List, item: Item, shape?: Shape): string {
   );
 }
 
-const rowsHtml = (list: List, offset: number, shape: Shape, q = list.q): string =>
+const rowsHtml = (list: List, offset: number, limit: number, shape: Shape, q = list.q): string =>
   matching(list, q)
-    .slice(offset, offset + shape.pageSize)
+    .slice(offset, offset + limit)
     .map((item) => rowHtml(list, item, shape))
     .join("\n");
 
@@ -127,6 +129,8 @@ interface Shape {
   heightProfile: HeightProfile | null;
   /** One height in px for every row, which is also the list's estimate. */
   rowHeight: number | null;
+  /** The number of one row that is 320 px high, whatever the others are. */
+  tall: number | null;
 }
 
 function shapeOf(params: URLSearchParams): Shape {
@@ -136,11 +140,13 @@ function shapeOf(params: URLSearchParams): Shape {
     tags: list && row ? [list, row] : null,
     heightProfile: PROFILES.find((profile) => profile === params.get("hp")) ?? null,
     rowHeight: Number(params.get("rh")) || null,
+    tall: Number(params.get("tall")) || null,
   };
 }
 
 function addShape(query: URLSearchParams, shape: Shape): void {
-  const { pageSize, tags, heightProfile, rowHeight } = shape;
+  const { pageSize, tags, heightProfile, rowHeight, tall } = shape;
+  if (tall) query.set("tall", String(tall));
   if (pageSize !== PAGE_SIZE) query.set("pagesize", String(pageSize));
   if (tags) query.set("tags", tags.join(","));
   if (heightProfile) query.set("hp", heightProfile);
@@ -157,6 +163,8 @@ interface PageOptions extends Shape {
   announce: boolean;
   /** Has the lists refresh themselves when they are stale. */
   recover: boolean;
+  /** Rows that the page has inline, at the edge where the list opens; null for one page of them. */
+  inline: number | null;
 }
 
 function pageOptions(params: URLSearchParams): PageOptions {
@@ -169,6 +177,7 @@ function pageOptions(params: URLSearchParams): PageOptions {
     footer: Number(params.get("footer")) || 0,
     announce: params.get("announce") === "1",
     recover: params.get("recover") === "1",
+    inline: params.has("inline") ? Number(params.get("inline")) : null,
     ...shapeOf(params),
   };
 }
@@ -193,7 +202,8 @@ function hostHtml(options: PageOptions, n: 1 | 2): string {
   const estimate = options.rowHeight ?? KINDS[kind].estimate;
   const keys = keysOf(list);
   const version = versionOf(keys);
-  const offset = anchor === "end" ? Math.max(0, keys.length - options.pageSize) : 0;
+  const inline = options.inline ?? options.pageSize;
+  const offset = anchor === "end" ? Math.max(0, keys.length - inline) : 0;
   const query = new URLSearchParams({ s: session, kind });
   if (list.q) query.set("q", list.q);
   addShape(query, options);
@@ -210,9 +220,9 @@ function hostHtml(options: PageOptions, n: 1 | 2): string {
   const announce = options.announce ? " announce-position" : "";
   const recover = options.recover ? ` recover="auto"` : "";
 
-  return `<turbo-virtual-list id="list${suffix}" keys="${escapeHtml(keys.join(" "))}" version="${version}" src="${escapeHtml(`/rows?${query}`)}" page-size="${options.pageSize}" estimated-height="${estimate}" anchor="${anchor}"${scrollerAttribute ?? ""}${announce}${recover}>
+  return `<turbo-virtual-list id="list${suffix}" count="${keys.length}" offset="${offset}" version="${version}" src="${escapeHtml(`/rows?${query}`)}" page-size="${options.pageSize}" estimated-height="${estimate}" anchor="${anchor}"${scrollerAttribute ?? ""}${announce}${recover}>
 <p class="summary">${keys.length} items · ${version}</p>
-<${listTag} id="rows${suffix}" role="list" data-turbo-virtual-list>${rowsHtml(list, offset, options)}</${listTag}>
+<${listTag} id="rows${suffix}" role="list" data-turbo-virtual-list>${rowsHtml(list, offset, inline, options)}</${listTag}>
 ${options.tags ? "" : `<template data-turbo-virtual-placeholder><li class="placeholder"></li></template>`}
 ${scroller === "self" ? footerHtml(footer, suffix) : ""}</turbo-virtual-list>`;
 }
@@ -230,6 +240,7 @@ function frameHtml(options: PageOptions, n: 1 | 2, content: string): string {
   if (options.footer) query.set("footer", String(options.footer));
   if (options.announce) query.set("announce", "1");
   if (options.recover) query.set("recover", "1");
+  if (options.inline !== null) query.set("inline", String(options.inline));
   addShape(query, options);
   const refresh = options.mode === "frame" ? ` refresh="morph"` : "";
   // Absolute, as Turbo rewrites `src` after a load: a relative one would look changed to a page
@@ -427,19 +438,35 @@ function rows(params: URLSearchParams, response: ServerResponse): void {
   const q = params.get("q") ?? "";
   let status = 200;
   let body = "";
-  const headers: Record<string, string> = {};
 
   if (list.failures > 0) {
     list.failures--;
     status = 500;
   } else {
-    body = rowsHtml(list, Number(params.get("offset")) || 0, shapeOf(params), q);
-    headers["X-Turbo-Virtual-Version"] = versionOf(keysOf(list, q));
+    const offset = Number(params.get("offset") ?? Number.NaN);
+    const limit = Number(params.get("limit") ?? Number.NaN);
+    // A server that shortened a page on its own would have the list take it for stale.
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 1000
+    ) {
+      throw new BadRequest(
+        `offset ${params.get("offset")} or limit ${params.get("limit")} cannot be answered`,
+      );
+    }
+    const keys = keysOf(list, q);
+    // The rows in a template, so that those of a table stay whole.
+    body = `<turbo-virtual-list count="${keys.length}" offset="${offset}" version="${versionOf(keys)}"><template data-turbo-virtual-list>
+${rowsHtml(list, offset, limit, shapeOf(params), q)}
+</template></turbo-virtual-list>`;
   }
 
   const respond = () => {
     // The client may have aborted while the response waited.
-    if (!response.destroyed) send(response, status, body, "text/html", headers);
+    if (!response.destroyed) send(response, status, body, "text/html");
   };
   if (list.holding) list.held.push(respond);
   else if (list.delay) setTimeout(respond, list.delay);
@@ -479,12 +506,27 @@ const scripts: Record<string, URL> = {
   "/turbo-virtual.js": new URL("../../dist/turbo-virtual.bundle.js", import.meta.url),
 };
 
+/** Modules of the package that are not exported, built in memory for a test of one alone. */
+const internals: Record<string, URL> = {
+  "/internal/renderer.js": new URL("../../src/renderer.ts", import.meta.url),
+};
+
 async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
   const url = new URL(request.url ?? "/", "http://localhost");
   const params = url.searchParams;
   const script = scripts[url.pathname];
   // Read per request: the build may run after the server has started.
   if (script) return send(response, 200, await readFile(script, "utf8"), "text/javascript");
+
+  const internal = internals[url.pathname];
+  if (internal) {
+    const { output } = await build({
+      input: fileURLToPath(internal),
+      output: { format: "esm" },
+      write: false,
+    });
+    return send(response, 200, output[0].code, "text/javascript");
+  }
 
   switch (url.pathname) {
     case "/turbo-virtual-classic.js": {

@@ -1,7 +1,14 @@
 import { reportLoadError, reportStale } from "./events.ts";
 import { HttpPageSource } from "./http-page-source.ts";
-import { KeyList } from "./key-list.ts";
-import type { Page, PageRequest, PageSource } from "./page-loader.ts";
+import { fitsLayout } from "./layout-limit.ts";
+import { readHostOrder, readInline, readUnsigned, validateRowMarkup } from "./list-markup.ts";
+import {
+  checkedSource,
+  type Page,
+  type PageRequest,
+  type PageRow,
+  type PageSource,
+} from "./page-loader.ts";
 import { DEFAULT_PIN, PinnedRows } from "./pinned-rows.ts";
 import type { Place } from "./place.ts";
 import { ReaderPosition, type RevealOptions } from "./reader-position.ts";
@@ -16,9 +23,11 @@ import { connectTurbo, onTurboIdle, requestRefresh } from "./turbo-adapter.ts";
 /**
  * `<turbo-virtual-list>`: windows the rows of a server-rendered list, and keeps the
  * reader's place when Turbo refreshes it by morphing. Only rows near the viewport are in
- * the DOM; the rest are fetched in pages. The attributes `src`, `keys` (the ids of all
- * rows, separated by spaces) and `version` are required; `page-size`, `estimated-height`, `anchor`,
- * `scroller`, `pin`, `announce-position` and `recover` are optional.
+ * the DOM; the rest are fetched in pages. The attributes `src`, `count` (the number of all
+ * rows) and `version` (a name for their order) are required. `offset` is the index of the
+ * first row that the server rendered into the list, 0 when it is left out. `page-size`,
+ * `estimated-height`, `anchor`, `scroller`, `pin`, `announce-position` and `recover` are
+ * optional. The list learns the ids of rows as their pages arrive, and never has them all.
  *
  * When a page of rows shows that the list is out of date, it fires `turbo-virtual:stale`,
  * and leaves the refresh to the application. With `recover="auto"` it also refreshes
@@ -33,7 +42,7 @@ import { connectTurbo, onTurboIdle, requestRefresh } from "./turbo-adapter.ts";
  */
 export class TurboVirtualListElement extends HTMLElement {
   static observedAttributes: string[] = [
-    "keys",
+    "count",
     "version",
     "src",
     "pin",
@@ -98,16 +107,20 @@ export class TurboVirtualListElement extends HTMLElement {
     return last ? { ...last } : null;
   }
 
-  /** The keys of all rows in list order, mounted or not. A copy, for tests and debugging. */
-  get keys(): string[] {
-    // An element that never started has none.
-    return [...(this.#pages?.keys.keys ?? [])];
+  /** The number of all rows in the list, mounted or not. 0 before the element has started. */
+  get count(): number {
+    return this.#running ? this.#pages.order.size : 0;
+  }
+
+  /** The version of the order that the list shows. Null before the element has started. */
+  get version(): string | null {
+    return this.#running ? this.#pages.version : null;
   }
 
   /**
    * Whether the list is known to be out of date. True from when a page of rows does not fit
-   * `keys` and `version`, also when `turbo-virtual:stale` is not fired for it again. False
-   * once a refresh brings other `keys` or another `version`, or once a page requested after
+   * the list's `count` and `version`, also when `turbo-virtual:stale` is not fired for it
+   * again. False once a refresh brings another `version`, or once a page requested after
    * a refresh fits. So after a refresh of your own it tells whether that has helped.
    */
   get stale(): boolean {
@@ -133,7 +146,9 @@ export class TurboVirtualListElement extends HTMLElement {
    * 10 s.
    */
   reveal(key: string, options: RevealOptions = {}): Promise<HTMLElement | null> {
-    if (!this.#running || !this.#pages.keys.has(key)) return Promise.resolve(null);
+    if (!this.#running || this.#pages.order.indexOf(key) === undefined) {
+      return Promise.resolve(null);
+    }
     const revealed = this.#position.reveal(key, options);
     this.#window.render();
     return revealed;
@@ -181,7 +196,7 @@ export class TurboVirtualListElement extends HTMLElement {
     if (name === "recover") {
       // Until then, #start is still to come and reads it.
       if (this.#running) this.#staleList.recoverChanged();
-    } else if (name === "keys" || name === "version") this.#refreshStarting();
+    } else if (name === "count" || name === "version") this.#refreshStarting();
     else this.#queueUpdate();
   }
 
@@ -227,7 +242,14 @@ export class TurboVirtualListElement extends HTMLElement {
         return;
       }
       this.#pins.selector = attributes.pin;
-      this.#refresh.apply(attributes.keys, attributes.version);
+      const { count, version } = attributes;
+      if (count === this.#pages.order.size && version === this.#pages.version) {
+        this.#refresh.apply(isMorphed ? attributes.offset : null);
+      } else {
+        // Until a new order can be taken over with the reader left in place, the list
+        // stays as it is.
+        this.#refresh.abandon();
+      }
       this.#window.render();
     });
   }
@@ -246,9 +268,10 @@ export class TurboVirtualListElement extends HTMLElement {
     if (this.#src !== null && this.getAttribute("src") !== this.#src) this.#dropOldList();
     const markup = this.#attempt(() => this.#readMarkup());
     if (!markup) return;
-    const { list, scroller, renderer, keys, version, pin, src } = markup;
+    const { list, scroller, renderer, count, version, pin, src, inline, kept } = markup;
     // Before anything else reads the rows: a snapshot of the page has our traces.
-    const isSeenBefore = renderer.clear();
+    renderer.clear();
+    renderer.mark();
 
     this.#src = this.getAttribute("src");
     this.#hasCheckedMargins = false;
@@ -278,8 +301,9 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#pages = new RowPages({
       source: { load: (request) => this.#loadPage(request) },
       pageSize: this.#number("page-size", 32),
-      keys,
+      count,
       version,
+      protectedKeys: () => this.#protectedKeys(),
       onChange: () => this.#window.render(),
       onStale: (reason) => staleList.found({ reason }),
       onError: (offset, error) => reportLoadError(this, { offset, error }),
@@ -288,7 +312,8 @@ export class TurboVirtualListElement extends HTMLElement {
       host: this,
       scroller,
       list,
-      order: () => this.#pages.keys,
+      order: () => this.#pages.order,
+      onReorder: () => renderer.forgetPositions(),
       estimatedHeight: () => this.#number("estimated-height", 88),
       opensAtEnd: () => this.#opensAtEnd,
       returnsToStart: this.#returnsToStart,
@@ -308,14 +333,14 @@ export class TurboVirtualListElement extends HTMLElement {
           );
           // Restoring focus can have the list taken out as well.
           if (!result || signal.aborted) return null;
-          const { rows, removed } = result;
+          const { rows, removed, identified } = result;
           this.#pages.evicted(removed);
           this.#warnOfMargins(rows);
           const measure: HTMLElement[] = [];
           for (const row of rows.values()) {
             if (!renderer.isPlaceholder(row)) measure.push(row);
           }
-          return { rows, measure, holdPlace: this.#position.isSeeking };
+          return { rows, measure, identified, holdPlace: this.#position.isSeeking };
         },
         settled: (items, rows) => {
           // Each can have the application take the list out: by its source, or as focus moves.
@@ -328,6 +353,7 @@ export class TurboVirtualListElement extends HTMLElement {
         },
         updatePins: () => this.#pins.update(),
         pinnedKeys: () => this.#pins.staysMounted,
+        keepsOffsetIn: (index) => this.#position.keepsOffsetIn(index),
         onScroll: (notice) => this.#position.onScroll(notice),
         onHidden: () => {
           this.#pins.holdWhenHidden();
@@ -340,7 +366,7 @@ export class TurboVirtualListElement extends HTMLElement {
       scroller,
       list,
       opensAtEnd: () => this.#opensAtEnd,
-      indexOf: (key) => this.#pages.keys.indexOf(key),
+      indexOf: (key) => this.#pages.order.indexOf(key),
       isPlaceholder: (row) => renderer.isPlaceholder(row),
       isLoading: () => this.#pages.loading,
       isConfirmed: (key) => this.#pages.isConfirmed(key),
@@ -372,9 +398,10 @@ export class TurboVirtualListElement extends HTMLElement {
     });
     signal.addEventListener("abort", disconnectTurbo);
 
-    const rows = [...list.children].map((row) => ({ key: row.id, html: row.outerHTML }));
-    // A snapshot can be older than the server's rows.
-    this.#pages.opened(rows, isSeenBefore);
+    if (inline) this.#pages.opened(inline.rows, inline.offset);
+    // What a rendered list has kept can be older than the server's rows, and says nothing
+    // of where they are.
+    else this.#pages.restored(kept, []);
 
     list.style.boxSizing = "border-box";
     this.#turnOffScrollAnchoring();
@@ -391,20 +418,28 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#pins.observe(signal);
   }
 
+  /**
+   * Loads a page from the source that is set now, and takes it only when its form and its
+   * rows are as a page has to be. The element's own source has checked that already.
+   */
   async #loadPage(request: PageRequest): Promise<Page> {
-    const page = await this.source!.load(request);
-    // One that is missing would count as another version, and so would every later one.
-    if (page.version !== null && typeof page.version !== "string") {
-      throw new TypeError("The version of a page has to be a string or null");
-    }
-    // From here on every row is taken to be one, and to be found by its key.
-    for (const { key, html } of page.rows) {
-      const row = parseRow(html);
-      if (!row) throw new TypeError(`Row "${key}" has no element`);
-      this.#warnOfForms([row]);
-      if (row.id !== key) throw new TypeError(`Row "${key}" has the id "${row.id}"`);
-    }
+    const asked = this.id ? { ...request, hostId: this.id } : request;
+    const source = this.#customSource
+      ? checkedSource(() => this.#customSource!, validateRowMarkup)
+      : this.#httpSource!;
+    const page = await source.load(asked);
+    if (page.rows.some(({ html }) => /^\s*<form[\s>]/i.test(html))) this.#warnOfForm();
     return page;
+  }
+
+  /**
+   * The keys whose positions are still needed when no row of them is mounted or held: of
+   * the reader's place, and of rows that are pinned or wait for focus. Only reads.
+   */
+  *#protectedKeys(): Iterable<string> {
+    const place = this.#position.last;
+    if (place) yield place.key;
+    yield* this.#pins.staysMounted;
   }
 
   #stop(): void {
@@ -424,6 +459,8 @@ export class TurboVirtualListElement extends HTMLElement {
     // A reader who has not come to the list yet, or has just begun it, is not moved.
     this.#returnsToStart ||= !this.#wasAtEdge;
     this.#renderer.clear();
+    // What comes in is a slice at the offset that the host has now.
+    this.#renderer.unmark();
     // Without what holds no element, which `Refresh.apply` leaves out as well.
     this.#list.replaceChildren(...this.#refresh.rows.flatMap((html) => parseRow(html) ?? []));
     this.#src = null;
@@ -455,8 +492,11 @@ export class TurboVirtualListElement extends HTMLElement {
    * it is asked before anything is read from a row, and not by a property such as `localName`.
    */
   #warnOfForms(rows: Iterable<Element>): void {
+    if ([...rows].some((row) => row instanceof HTMLFormElement)) this.#warnOfForm();
+  }
+
+  #warnOfForm(): void {
     if (this.#hasWarnedOfForms) return;
-    if (![...rows].some((row) => row instanceof HTMLFormElement)) return;
     this.#hasWarnedOfForms = true;
     console.warn(
       "turbo-virtual-list: a row is a form, which breaks the list when a control in it has a " +
@@ -518,33 +558,54 @@ export class TurboVirtualListElement extends HTMLElement {
 
   /** Checks everything the element needs before it touches the DOM. */
   #readMarkup() {
-    const attributes = this.#readAttributes();
     const src = this.getAttribute("src");
     if (!src) throw new TypeError("The src attribute is required");
     const list = this.#findList();
     if (!list) throw new TypeError("A child with data-turbo-virtual-list is required");
+    if (list instanceof HTMLTemplateElement) {
+      throw new TypeError("The list in the page has to be an element, not a template");
+    }
     const renderer = new Renderer(
       list,
       this.querySelector<HTMLTemplateElement>(":scope > template[data-turbo-virtual-placeholder]"),
-      () => (this.hasAttribute("announce-position") ? this.#pages.keys.size : null),
+      () => (this.hasAttribute("announce-position") ? this.#pages.order.size : null),
     );
     this.#warnOfForms(list.children);
-    if ([...list.children].some((row) => row.id === "" && !renderer.isPlaceholder(row))) {
-      throw new TypeError("Every row needs an id");
+    // What a renderer has left in a list is no slice: rows between those that stayed are
+    // missing, and the host's offset is that of the markup it first had.
+    const isRendered =
+      renderer.isMarked ||
+      [...list.children].some(
+        (row) => renderer.isPlaceholder(row) || row.hasAttribute("data-index"),
+      );
+    const inline = isRendered ? null : readInline(this, list);
+    const attributes = this.#readAttributes();
+    const kept: PageRow[] = [];
+    if (isRendered) {
+      for (const row of list.children) {
+        if (renderer.isPlaceholder(row)) continue;
+        if (row.id === "") throw new TypeError("Every row needs an id");
+        kept.push({ key: row.id, html: row.outerHTML });
+      }
     }
     const scroller = Scroller.of(this);
-    return { ...attributes, list, scroller, renderer, src: new HttpPageSource(src) };
+    return { ...attributes, list, scroller, renderer, inline, kept, src: new HttpPageSource(src) };
   }
 
-  /** The attributes that can change without starting over. */
-  #readAttributes(): { keys: KeyList; version: string; pin: string } {
-    const keys = KeyList.parse(this.getAttribute("keys"));
-    const version = this.getAttribute("version");
-    if (!version) throw new TypeError("The version attribute is required");
+  /**
+   * The attributes that can change without starting over. `offset` is that of the rows in
+   * the markup, and counts only for markup that has just come.
+   *
+   * @throws TypeError when one is missing or malformed, or the list is too long to lay out.
+   */
+  #readAttributes(): { count: number; version: string; offset: number; pin: string } {
+    const { count, version } = readHostOrder(this);
+    if (!fitsLayout(count)) throw new TypeError(`A list of ${count} rows is too long to lay out`);
+    const offset = this.hasAttribute("offset") ? readUnsigned(this, "offset") : 0;
     const pin = this.getAttribute("pin") ?? DEFAULT_PIN;
     // Throws when it is not a selector.
     this.matches(pin);
-    return { keys, version, pin };
+    return { count, version, offset, pin };
   }
 
   /** Answers null, and says why on the console, when `read` throws. */

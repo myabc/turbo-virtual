@@ -31,6 +31,8 @@ function setup() {
 
 const page = (key: string): Page => ({
   rows: [{ key, html: `<li id="${key}"></li>` }],
+  count: 4,
+  offset: 0,
   version: "1",
 });
 

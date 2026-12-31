@@ -1,7 +1,7 @@
 import type { StaleDetail } from "./events.ts";
-import type { KeyList } from "./key-list.ts";
 import { PageLoader, type Page, type PageRow, type PageSource } from "./page-loader.ts";
 import { RowCache } from "./row-cache.ts";
+import { type RowLocation, type RowOrder, SparseOrder } from "./row-order.ts";
 
 /** Pages kept beyond the rows that are mounted. */
 const SPARE_PAGES = 10;
@@ -10,50 +10,64 @@ const SPARE_PAGES = 10;
 export interface RowPagesOptions {
   source: PageSource;
   pageSize: number;
-  keys: KeyList;
-  /** The version the keys belong to. */
+  /** Number of rows in the list. */
+  count: number;
+  /** Names the order that the count and all positions belong to. */
   version: string;
+  /**
+   * Answers the keys whose positions are still needed although no row of them is mounted
+   * or held: of the reader's place, a reveal, focus, pins. Read each time positions are
+   * let go of, and has to change nothing.
+   */
+  protectedKeys?(): Iterable<string>;
   /** Called when a page has brought rows, after any `onStale` for it, or has failed. */
   onChange(): void;
   /**
-   * Called when a page does not fit the keys. Not again until a refresh has brought other
-   * keys or another version, or pages fit again after it.
+   * Called when a page does not fit the order. Not again until a refresh has brought
+   * another version, or pages fit again after it.
    */
   onStale(reason: StaleDetail["reason"]): void;
   /** Called when a page has failed. */
   onError(offset: number, error: unknown): void;
 }
 
-/** The HTML of a list's rows: what is held, what is missing, and which pages to ask for. */
+/**
+ * The order of a list as far as it is known, and the HTML of its rows: what is held, what
+ * is missing, and which pages to ask for.
+ */
 export class RowPages {
   readonly #pageSize: number;
   readonly #cache = new RowCache();
   readonly #loader: PageLoader;
   readonly #options: RowPagesOptions;
-  #keys: KeyList;
+  #order: SparseOrder;
   #version: string;
+  /** The indexes last stated as mounted. */
+  #wanted: readonly number[] = [];
   #isStale = false;
   /** Whether `onStale` has been called for that. */
   #isReported = false;
-  /** Whether a refresh, or another source, has come since the keys were last found stale. */
+  /** Whether a refresh, or another source, has come since the order was last found stale. */
   #isRefreshed = false;
-  /** Pages reported not to fit these keys, by offset, with the version they had. */
-  readonly #reported = new Map<number, string | null>();
-  /** Rows their own page did not bring; asking for it again would loop. */
-  readonly #missing = new Set<string>();
-  /** Rows whose HTML came in a page that did not fit: shown, but not to be relied on. */
-  readonly #unconfirmed = new Set<string>();
+  /** Pages reported not to fit this order, by offset, with the version they had. */
+  readonly #reported = new Map<number, string>();
+  /** Offsets whose page did not fit; asking for it again would loop. */
+  readonly #refused = new Set<number>();
 
   constructor(options: RowPagesOptions) {
-    const { source, pageSize, keys, version } = options;
+    const { source, pageSize, count, version } = options;
     this.#options = options;
     this.#pageSize = pageSize;
-    this.#keys = keys;
+    this.#order = new SparseOrder(count);
     this.#version = version;
     this.#loader = new PageLoader({
       source,
       pageSize,
-      onPage: (offset, page) => this.#arrived(offset, page),
+      onPage: (_offset, page) => {
+        this.commitPage(page);
+        // Last, so that nobody acts on the rows before it is known whether they fit.
+        options.onChange();
+      },
       onError: (offset, error) => {
         // The placeholders stay.
         options.onChange();
@@ -62,9 +76,19 @@ export class RowPages {
     });
   }
 
-  /** The keys of all rows in list order, as of the last refresh. */
-  get keys(): KeyList {
-    return this.#keys;
+  /** What is known of the order of the rows, as of the last refresh. */
+  get order(): RowOrder {
+    return this.#order;
+  }
+
+  /** The version that the order belongs to. */
+  get version(): string {
+    return this.#version;
+  }
+
+  /** Number of positions known. Bounded by the rows mounted, held and still needed. */
+  get known(): number {
+    return this.#order.known;
   }
 
   /** Whether any page is on its way. */
@@ -72,7 +96,7 @@ export class RowPages {
     return this.#loader.pending > 0;
   }
 
-  /** Whether a page did not fit the keys, and nothing has shown them to be right since. */
+  /** Whether a page did not fit the order, and nothing has shown it to be right since. */
   get isStale(): boolean {
     return this.#isStale;
   }
@@ -83,25 +107,24 @@ export class RowPages {
   }
 
   /**
-   * Whether the HTML of a row is held, and the order fits the keys. In a stale list no row
-   * is confirmed: a change that shows in one page can have moved or removed any row.
+   * Whether the HTML of a row is held, its position is known, and the order is not known
+   * to be wrong. In a stale list no row is confirmed: a change that shows in one page can
+   * have moved or removed any row.
    */
   isConfirmed(key: string): boolean {
-    return !this.#isStale && this.#isHeld(key);
+    return !this.#isStale && this.#order.indexOf(key) !== undefined && this.#isHeld(key);
   }
 
-  /** Whether the HTML of a row cannot be had, as its page has failed, came without it or did not fit. */
+  /**
+   * Whether the HTML of a row cannot be had by asking for its page: the page has failed
+   * or did not fit, or nobody knows which page it is.
+   */
   unavailable(key: string): boolean {
     if (this.#isHeld(key)) return false;
-    const index = this.#keys.indexOf(key);
-    return (
-      // One that is not in the list will not come.
-      index === undefined ||
-      this.#missing.has(key) ||
-      this.#loader.failedAt(this.#pageOf(index)) ||
-      // One that is not fresh is about to be requested again.
-      (this.#unconfirmed.has(key) && this.#cache.isFresh(key))
-    );
+    const index = this.#order.indexOf(key);
+    if (index === undefined) return true;
+    const offset = this.#pageOf(index);
+    return this.#loader.failedAt(offset) || this.#refused.has(offset);
   }
 
   /**
@@ -120,70 +143,112 @@ export class RowPages {
   }
 
   /**
-   * Takes the rows that the list has in its markup when it starts. From a page seen before
-   * they can be older than the server's: they are shown, and requested when wanted.
+   * Takes the rows that the server rendered into the list: a slice without gaps that
+   * starts at `offset`. They are as fresh as the page they came in.
+   *
+   * @throws When the rows do not fit the order, which the caller checks beforehand.
    */
-  opened(rows: Iterable<PageRow>, isSeenBefore: boolean): void {
-    this.#add(rows);
-    if (isSeenBefore) this.#markStale();
+  opened(rows: readonly PageRow[], offset: number): void {
+    this.#order.learn(rows.map(({ key }, at) => ({ key, index: offset + at })));
+    for (const { key, html } of rows) this.#cache.set(key, html);
   }
 
   /**
-   * Takes over a refresh: the new keys, their version, and the rows that the server sent
-   * along. Requests made for the old keys are given up.
+   * Takes rows that a list kept in its DOM while it was out of the document, and the
+   * positions that were confirmed for them then. Where a row is in the DOM says nothing:
+   * rows between them may be missing. The rows are shown, and requested when wanted.
+   *
+   * @throws When the positions do not fit the order.
    */
-  refreshed(keys: KeyList, version: string, rows: Iterable<PageRow>): void {
-    this.#replaceKeys(keys, version);
-    // What is held is kept for display, and requested again when wanted.
+  restored(rows: Iterable<PageRow>, positions: readonly RowLocation[]): void {
+    this.#order.learn(positions);
+    for (const { key, html } of rows) this.#cache.set(key, html, true);
+  }
+
+  /**
+   * Takes positions that were looked up for this order, all or none. A row that is
+   * missing teaches nothing here: whoever asked keeps that.
+   *
+   * @throws TypeError or `OrderConflict` as `SparseOrder.check` does.
+   */
+  located(positions: readonly RowLocation[]): void {
+    this.#order.learn(positions);
+  }
+
+  /**
+   * Takes over the rows of a refresh that leaves the order as it is. What is held is kept
+   * for display, and requested again when wanted.
+   */
+  refreshed(rows: readonly PageRow[], offset: number): void {
+    this.#isRefreshed = true;
     this.#markStale();
-    this.#add(rows);
+    const positions = rows.map(({ key }, at) => ({ key, index: offset + at }));
+    try {
+      this.#order.learn(positions);
+      for (const { key, html } of rows) this.#cache.set(key, html);
+    } catch {
+      // Rows that do not fit the order are left to the pages, which tell of it.
+    }
     // The response can be from before the change that made the list stale, and its rows fit
-    // its keys then too. So those in view are requested, as only a later page can tell.
+    // the order then too. So those in view are requested, as only a later page can tell.
     if (this.#isStale) this.#markStale();
   }
 
-  /** Stores rows the server sent, in a page or outside one. */
-  #add(rows: Iterable<PageRow>): void {
-    for (const { key, html } of rows) {
-      if (!this.#keys.has(key)) continue;
-      this.#cache.set(key, html);
-      this.#missing.delete(key);
-      this.#unconfirmed.delete(key);
+  /**
+   * Takes a page that was asked for under this order, if it fits: its positions and its
+   * HTML, all or none. One that does not fit teaches nothing, is not shown, and makes the
+   * list stale.
+   */
+  commitPage(page: Page): void {
+    const reason = this.#mismatch(page);
+    if (reason) {
+      this.#refused.add(page.offset);
+      this.#reportStale(reason, page.offset, page.version);
+      return;
     }
+    this.#order.learn(positionsOf(page));
+    for (const { key, html } of page.rows) this.#cache.set(key, html);
+    this.prune();
+    this.#noteFit(page.offset);
   }
 
   /** States the rows mounted now, and requests the pages of those that are not fresh. */
   want(indexes: readonly number[]): void {
+    this.#wanted = indexes;
     // Mounted rows have to fit with room for the pages that arrive, or each page
     // would push out rows that are then requested again, without end.
     this.#cache.limit = indexes.length + SPARE_PAGES * this.#pageSize;
     const offsets = new Set<number>();
     for (const index of indexes) {
-      const key = this.#keys.at(index);
-      if (key === undefined || this.#cache.isFresh(key) || this.#missing.has(key)) continue;
-      offsets.add(this.#pageOf(index));
+      if (index < 0 || index >= this.#order.size) continue;
+      const key = this.#order.at(index);
+      // A row nobody knows is asked for by where it is.
+      if (key !== undefined && this.#cache.isFresh(key)) continue;
+      const offset = this.#pageOf(index);
+      if (!this.#refused.has(offset)) offsets.add(offset);
     }
+    this.prune();
     this.#loader.want(offsets);
+  }
+
+  /**
+   * Lets go of the positions that nothing needs: of rows that are neither mounted nor
+   * held, nor named by `protectedKeys`. Called as rows come and go; call it also when a
+   * reason to protect a key ends without a render to follow.
+   */
+  prune(): void {
+    const keep = new Set(this.#cache.keys());
+    for (const index of this.#wanted) {
+      const key = this.#order.at(index);
+      if (key !== undefined) keep.add(key);
+    }
+    for (const key of this.#options.protectedKeys?.() ?? []) keep.add(key);
+    this.#order.retain(keep);
   }
 
   /** Call when rows leave the DOM. */
   evicted(keys: Iterable<string>): void {
     for (const key of keys) this.#cache.evicted(key);
-  }
-
-  /** Takes over a new order or membership, and gives up requests made for the old one. */
-  #replaceKeys(keys: KeyList, version: string): void {
-    this.#isRefreshed = true;
-    // One that brings the same again may not have helped, and then nor would another.
-    if (version !== this.#version || !isSame(keys.keys, this.#keys.keys)) {
-      this.#isStale = false;
-      this.#isReported = false;
-      this.#reported.clear();
-    }
-    this.#keys = keys;
-    this.#version = version;
-    this.#cache.dropAllExcept((key) => keys.has(key));
-    this.reset();
   }
 
   /** Keeps all HTML for display, but requests it again when wanted. */
@@ -192,7 +257,10 @@ export class RowPages {
     this.reset();
   }
 
-  /** Call when pages come from elsewhere: all are requested again, and tell anew whether the keys fit. */
+  /**
+   * Call when pages come from elsewhere: all are requested again, and tell anew whether
+   * the order fits. The order itself stays, as the source is one of the same list.
+   */
   sourceChanged(): void {
     this.#isRefreshed = true;
     this.#markStale();
@@ -203,13 +271,14 @@ export class RowPages {
     this.#loader.retry();
   }
 
-  /** Forgets the HTML of a row, and gives up a request that may bring it as it was. */
+  /**
+   * Forgets the HTML of a row, and gives up a request that may bring it as it was. Where
+   * the row is stays known; of a row nobody knows, no request is given up.
+   */
   invalidate(key: string): void {
-    const index = this.#keys.indexOf(key);
-    if (index === undefined) return;
     this.#cache.drop(key);
-    this.#missing.delete(key);
-    this.#loader.supersede(this.#pageOf(index));
+    const index = this.#order.indexOf(key);
+    if (index !== undefined) this.#loader.supersede(this.#pageOf(index));
   }
 
   /** {@link RowPages.invalidate} for every row. */
@@ -221,12 +290,11 @@ export class RowPages {
   /** Aborts all requests and forgets what earlier answers lacked. */
   reset(): void {
     this.#loader.reset();
-    this.#missing.clear();
+    this.#refused.clear();
   }
 
-  /** Whether the HTML of a row is held, and did not come in a page that did not fit. */
   #isHeld(key: string): boolean {
-    return this.#cache.get(key) !== undefined && !this.#unconfirmed.has(key);
+    return this.#cache.get(key) !== undefined;
   }
 
   /** The offset of the page that holds the row at `index`. */
@@ -234,29 +302,11 @@ export class RowPages {
     return index - (index % this.#pageSize);
   }
 
-  #arrived(offset: number, page: Page): void {
-    const expected = this.#keys.keys.slice(offset, offset + this.#pageSize);
-    const reason = this.#mismatch(expected, page);
-    // Of a page that does not fit, too: they are the server's rows, wherever they belong.
-    this.#add(page.rows);
-    for (const key of expected) {
-      if (!this.#cache.isFresh(key)) this.#missing.add(key);
-    }
-    if (reason) {
-      for (const { key } of page.rows) if (this.#keys.has(key)) this.#unconfirmed.add(key);
-      this.#reportStale(reason, offset, page.version);
-    } else {
-      this.#noteFit(offset, page.version);
-    }
-    // Last, so that nobody acts on the rows before it is known whether they fit.
-    this.#options.onChange();
-  }
-
-  #reportStale(reason: StaleDetail["reason"], offset: number, version: string | null): void {
+  #reportStale(reason: StaleDetail["reason"], offset: number, version: string): void {
     this.#isStale = true;
     if (this.#isReported) return;
     // A page that never fits would ask for refreshes without end, beside one that does.
-    if (this.#reported.has(offset) && this.#reported.get(offset) === version) return;
+    if (this.#reported.get(offset) === version) return;
     this.#isReported = true;
     this.#isRefreshed = false;
     this.#reported.set(offset, version);
@@ -264,23 +314,34 @@ export class RowPages {
   }
 
   /** Takes a page that fits for a sign that the list is up to date, if it can be one. */
-  #noteFit(offset: number, version: string | null): void {
-    // Without a refresh in between, it can be an answer from before the change; without
-    // a version, it can be a page that the change has left alone.
-    if (!this.#isRefreshed || version === null) return;
+  #noteFit(offset: number): void {
+    // Without a refresh in between, it can be an answer from before the change.
+    if (!this.#isRefreshed) return;
     this.#isStale = false;
     this.#isReported = false;
     this.#reported.delete(offset);
   }
 
-  /** What shows that a page is not from the list these keys describe, if anything. */
-  #mismatch(expected: readonly string[], { rows, version }: Page): StaleDetail["reason"] | null {
-    if (version !== null && version !== this.#version) return "version";
-    const keys = rows.map((row) => row.key);
-    return isSame(keys, expected) ? null : "rows";
+  /**
+   * What shows that a page is not of the order that is held, if anything: first another
+   * version, whatever else is wrong with it, then what cannot be under this version.
+   */
+  #mismatch(page: Page): StaleDetail["reason"] | null {
+    if (page.version !== this.#version) return "version";
+    const { size } = this.#order;
+    if (page.count !== size) return "rows";
+    const length = Math.min(this.#pageSize, Math.max(0, size - page.offset));
+    if (page.rows.length !== length) return "rows";
+    try {
+      this.#order.check(positionsOf(page));
+    } catch {
+      // A row twice in the page, or elsewhere than it is known to be.
+      return "rows";
+    }
+    return null;
   }
 }
 
-function isSame(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((key, index) => key === b[index]);
+function positionsOf({ rows, offset }: Page): RowLocation[] {
+  return rows.map(({ key }, at) => ({ key, index: offset + at }));
 }

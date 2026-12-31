@@ -1,3 +1,5 @@
+import { validatePageShape } from "./page-shape.ts";
+
 /** One row as the server rendered it. */
 export interface PageRow {
   /** The row's `id`. A page where it is not the `id` in `html` counts as a failure. */
@@ -6,15 +8,19 @@ export interface PageRow {
   html: string;
 }
 
-/** A slice of rows and the list version they were rendered from. */
+/** A slice of rows, and the order they were rendered from. */
 export interface Page {
-  /** In list order. */
+  /** In list order: as many as were asked for, or as the list has left from `offset`. */
   rows: PageRow[];
+  /** The number of all rows in the list. */
+  count: number;
+  /** Index of the first row: the offset that was asked for, also when no row is left there. */
+  offset: number;
   /**
-   * What the list's `version` attribute is for the same rows; null when unknown. A page with
-   * anything but a string or null counts as a failure.
+   * Names the order: for one `src`, pages with equal versions have the same count and the
+   * same row at every index. Only ever compared for being equal. Never empty.
    */
-  version: string | null;
+  version: string;
 }
 
 /** What a {@link PageSource} is asked for. */
@@ -25,18 +31,39 @@ export interface PageRequest {
   readonly limit: number;
   /** Aborted when the page is no longer wanted. */
   readonly signal: AbortSignal;
+  /** The `id` of the list that asks, when it has one: to pick its answer out of a document. */
+  readonly hostId?: string;
 }
 
 /** Where pages of rows come from. */
 export interface PageSource {
   /**
-   * Fetches the rows from `offset` on. A page with fewer rows than `limit` counts as out
-   * of date, unless the list ends there.
+   * Fetches the rows from `offset` on: `limit` of them, or fewer where the list ends, or
+   * none beyond its end. Scrolling and a refresh ask alike. The list checks the form of
+   * every page, and each row's HTML.
    *
    * @returns The page. A rejection counts as a failure, and is reported as
    * `turbo-virtual:error` unless the page is no longer wanted.
    */
   load(request: PageRequest): Promise<Page>;
+}
+
+/**
+ * Has every page of `source` checked before anyone takes it: its form, and then its rows
+ * by `validateRows`, which needs a document. A page that fails either rejects the load.
+ */
+export function checkedSource(
+  source: () => PageSource,
+  validateRows: (rows: readonly PageRow[]) => void,
+): PageSource {
+  return {
+    async load(request) {
+      const page: unknown = await source().load(request);
+      validatePageShape(page, request);
+      validateRows(page.rows);
+      return page;
+    },
+  };
 }
 
 /** Configuration of a {@link PageLoader}. */

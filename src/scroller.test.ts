@@ -56,3 +56,34 @@ describe("Scroller.claim", () => {
     expect(first.claim).toBeGreaterThan(claim);
   });
 });
+
+describe("Scroller.isTakenFrom", () => {
+  test("a list that has sought keeps the scroller from the other, also once it has arrived", () => {
+    const [first, second] = shared();
+    const mine = seeker();
+    const theirs = seeker();
+    expect(first.isTakenFrom(mine)).toBe(false);
+    second.startSeeking(theirs);
+    expect(first.isTakenFrom(mine)).toBe(true);
+    expect(second.isTakenFrom(theirs)).toBe(false);
+    second.stopSeeking(theirs);
+    expect(first.isTakenFrom(mine)).toBe(true);
+  });
+
+  test("the reader takes it back for every list", () => {
+    const [first, second] = shared();
+    const mine = seeker();
+    second.startSeeking(seeker());
+    first.noteReaderScroll();
+    expect(first.isTakenFrom(mine)).toBe(false);
+  });
+
+  test("a list that seeks itself has it", () => {
+    const [first, second] = shared();
+    const mine = seeker();
+    second.startSeeking(seeker());
+    first.startSeeking(mine);
+    first.stopSeeking(mine);
+    expect(first.isTakenFrom(mine)).toBe(false);
+  });
+});

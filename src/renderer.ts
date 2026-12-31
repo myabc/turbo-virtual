@@ -2,7 +2,8 @@ import { mayUpdate, updateRow } from "./row-update.ts";
 
 /** A row to mount and its position, in px from the top of the scroller's content. */
 export interface RenderItem {
-  key: string;
+  /** Undefined for a row that nobody knows yet: only where it is. */
+  key: string | undefined;
   index: number;
   start: number;
   end: number;
@@ -11,10 +12,12 @@ export interface RenderItem {
 
 /** What a render left in the list, and what it took out. */
 export interface RenderResult {
-  /** Every mounted row by key, placeholders included. */
+  /** Every mounted row that is known, by key, placeholders included. */
   rows: ReadonlyMap<string, HTMLElement>;
   /** Keys that were mounted before this render and no longer are. */
   removed: string[];
+  /** Indexes where a row with content has taken the place of a placeholder nobody knew the row of. */
+  identified: number[];
 }
 
 // An attribute, not a record: it has to survive in a snapshot of the page.
@@ -27,12 +30,26 @@ const ANNOUNCED = "data-turbo-virtual-announced";
 const PADDING = ["padding-top", "padding-bottom", "min-height"];
 const LAYOUT = ["box-sizing", ...PADDING];
 
-const placeholderKeys = new WeakMap<Element, string>();
+// Marks a list that a renderer has rendered: what is in it is not the server's slice.
+const RENDERED = "data-turbo-virtual-rendered";
 
-/** The key of a mounted row or placeholder. */
-export function keyOf(row: Element): string {
-  return placeholderKeys.get(row) ?? row.id;
+const placeholderKeys = new WeakMap<Element, string>();
+/** Where a placeholder stands that nobody knows the row of, and in which order that was. */
+const placeholderPositions = new WeakMap<Element, { index: number; order: number }>();
+
+/** The key of a mounted row or placeholder; undefined for a placeholder nobody knows the row of. */
+export function keyOf(row: Element): string | undefined {
+  const key = placeholderKeys.get(row);
+  if (key !== undefined) return key;
+  return row.hasAttribute(PLACEHOLDER) ? undefined : row.id;
 }
+
+// What a mounted element stands for: a row by its key, or a position in the order. Apart,
+// so that a row with the id "451" is never taken for the unknown row at index 451.
+const byKey = (key: string): string => `k:${key}`;
+const byIndex = (index: number): string => `i:${index}`;
+const identityOf = (item: RenderItem): string =>
+  item.key === undefined ? byIndex(item.index) : byKey(item.key);
 
 /** Mounts rows in a list in normal flow, standing in for the rest with padding. */
 export class Renderer {
@@ -43,6 +60,8 @@ export class Renderer {
   /** Remembered, as a render can leave no row to read it from. */
   #rowTag: string;
   readonly #announcedSize: () => number | null;
+  /** Counts the orders the list has had: a position in an earlier one is none in this. */
+  #order = 0;
 
   /**
    * @param list - Its element children are the rows.
@@ -86,24 +105,26 @@ export class Renderer {
     this.reserve(total);
     const size = this.#announcedSize();
 
-    const { mounted, removed } = this.#removeUnwanted(
-      new Set(items.map((item) => item.key)),
+    const { mounted, removed, vacated } = this.#removeUnwanted(
+      new Set(items.map(identityOf)),
       signal,
     );
     const rows = new Map<string, HTMLElement>();
+    const identified: number[] = [];
     const active = "moveBefore" in this.#list ? document.activeElement : null;
     let cursor = this.#list.firstElementChild;
     let previousEnd = items[0]?.start ?? margin;
     for (const item of items) {
       if (signal.aborted) return null;
-      const content = html(item.key);
-      let row = mounted.get(item.key);
-      if (row && content !== undefined) {
+      const { key } = item;
+      const content = key === undefined ? undefined : html(key);
+      let row = mounted.get(identityOf(item));
+      if (row && key !== undefined && content !== undefined) {
         if (this.isPlaceholder(row)) {
           if (cursor === row) cursor = row.nextElementSibling;
           row.remove();
           row = undefined;
-        } else if (!isHeld(item.key) && mayUpdate(row)) {
+        } else if (!isHeld(key) && mayUpdate(row)) {
           const updated = this.#update(row, content);
           if (cursor === row) cursor = updated;
           row = updated;
@@ -112,7 +133,8 @@ export class Renderer {
           this.#html.set(row, row.outerHTML);
         }
       }
-      row ??= content === undefined ? this.#buildPlaceholder(item.key) : this.#build(content);
+      if (!row && content !== undefined && vacated.has(item.index)) identified.push(item.index);
+      row ??= content === undefined ? this.#buildPlaceholder(item) : this.#build(content);
       // By its update, or as a custom element that has just been built.
       if (signal.aborted) return null;
 
@@ -130,13 +152,33 @@ export class Renderer {
       setMarginTop(row, item.start - previousEnd);
       if (this.isPlaceholder(row)) row.style.height = `${item.size}px`;
       previousEnd = item.end;
-      rows.set(item.key, row);
+      if (key !== undefined) rows.set(key, row);
     }
     if (signal.aborted) return null;
 
     style.paddingTop = `${(items[0]?.start ?? margin) - margin}px`;
     style.paddingBottom = `${Math.max(0, total - (previousEnd - margin))}px`;
-    return { rows, removed };
+    return { rows, removed, identified };
+  }
+
+  /** Marks the list as rendered, which stays through a snapshot of the page. */
+  mark(): void {
+    this.#list.setAttribute(RENDERED, "");
+  }
+
+  /** Call when the rows in the list are the server's again, as markup for another list is. */
+  unmark(): void {
+    this.#list.removeAttribute(RENDERED);
+  }
+
+  /** Whether a renderer has rendered the list, this one or one before a snapshot was taken. */
+  get isMarked(): boolean {
+    return this.#list.hasAttribute(RENDERED);
+  }
+
+  /** Call when the order of the rows has changed: no placeholder stands where it stood. */
+  forgetPositions(): void {
+    this.#order++;
   }
 
   /** Makes the list at least `total` px high, so that it can be scrolled that far. */
@@ -178,7 +220,7 @@ export class Renderer {
     const list = this.#list;
     const layout = LAYOUT.map((name) => [name, list.style.getPropertyValue(name)] as const);
     for (const name of list.getAttributeNames()) {
-      if (!next.hasAttribute(name)) list.removeAttribute(name);
+      if (name !== RENDERED && !next.hasAttribute(name)) list.removeAttribute(name);
     }
     for (const name of next.getAttributeNames()) {
       const value = next.getAttribute(name)!;
@@ -208,26 +250,38 @@ export class Renderer {
     return [...this.#list.children] as HTMLElement[];
   }
 
+  /**
+   * @param wanted - What is to stay, each named as `identityOf` names it.
+   * @returns What stayed, by those names; the keys of rows taken out; and the indexes
+   * where a placeholder stood that nobody knew the row of.
+   */
   #removeUnwanted(
     wanted: ReadonlySet<string>,
     signal: AbortSignal,
   ): {
     mounted: Map<string, HTMLElement>;
     removed: string[];
+    vacated: Set<number>;
   } {
     const mounted = new Map<string, HTMLElement>();
     const removed: string[] = [];
+    const vacated = new Set<number>();
     for (const row of this.#rows()) {
       if (signal.aborted) break;
       const key = keyOf(row);
-      if (wanted.has(key) && !mounted.has(key)) {
-        mounted.set(key, row);
+      const position = key === undefined ? placeholderPositions.get(row) : undefined;
+      // One from a snapshot, or from another order, stands for nothing.
+      const index = position?.order === this.#order ? position.index : undefined;
+      const identity = key !== undefined ? byKey(key) : index !== undefined ? byIndex(index) : null;
+      if (identity !== null && wanted.has(identity) && !mounted.has(identity)) {
+        mounted.set(identity, row);
       } else {
         row.remove();
-        if (!wanted.has(key)) removed.push(key);
+        if (key !== undefined && !wanted.has(byKey(key))) removed.push(key);
+        if (index !== undefined) vacated.add(index);
       }
     }
-    return { mounted, removed };
+    return { mounted, removed, vacated };
   }
 
   #build(html: string): HTMLElement {
@@ -237,13 +291,14 @@ export class Renderer {
     return row;
   }
 
-  #buildPlaceholder(key: string): HTMLElement {
+  #buildPlaceholder({ key, index }: RenderItem): HTMLElement {
     const row = (this.#placeholder?.cloneNode(true) ??
       document.createElement(this.#rowTag)) as HTMLElement;
     row.removeAttribute("id");
     row.setAttribute(PLACEHOLDER, "");
     row.style.boxSizing = "border-box";
-    placeholderKeys.set(row, key);
+    if (key !== undefined) placeholderKeys.set(row, key);
+    else placeholderPositions.set(row, { index, order: this.#order });
     return row;
   }
 

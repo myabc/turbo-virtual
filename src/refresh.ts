@@ -1,4 +1,3 @@
-import type { KeyList } from "./key-list.ts";
 import type { PendingFocus, PinnedRows } from "./pinned-rows.ts";
 import type { Place } from "./place.ts";
 import type { ReaderPosition } from "./reader-position.ts";
@@ -59,10 +58,13 @@ export class Refresh {
   }
 
   /**
-   * Takes over the new keys, their version and the rows, and scrolls to about where the
-   * reader was. Does nothing when no refresh has begun. The caller renders afterwards.
+   * Takes over the rows of a refresh that leaves the order as it is, and keeps the reader
+   * where they are. Does nothing when no refresh has begun. The caller renders afterwards.
+   *
+   * @param offset - Index of the first of the rows received; null when they are no slice
+   * of the list, as after a change by script.
    */
-  apply(keys: KeyList, version: string): void {
+  apply(offset: number | null): void {
     if (!this.#before) return;
     const { place, focus } = this.#before;
     const { window, pages, pins, position, staleList, onTakenOver, signal } = this.#options;
@@ -73,26 +75,20 @@ export class Refresh {
           this.abandon();
           return false;
         }
-        const previous = pages.keys;
-        const reordered =
-          previous.size !== keys.size || previous.keys.some((key, index) => key !== keys.at(index));
-        const rows = this.#rows.map((html) => ({ key: parseRow(html)?.id ?? "", html }));
-        pages.refreshed(keys, version, rows);
+        const rows = this.#rows.flatMap((html) => {
+          const key = parseRow(html)?.id;
+          return key ? [{ key, html }] : [];
+        });
+        pages.refreshed(offset === null ? [] : rows, offset ?? 0);
         this.abandon();
         // So it can when this gives up requests for them.
-        if (signal.aborted) return reordered;
+        if (signal.aborted) return false;
 
-        const placeKey = place && keys.survivor(place.key, previous);
-        position.restore(
-          place && placeKey !== null ? { key: placeKey, offset: place.offset } : null,
-        );
-
-        const focusKey = focus && keys.survivor(focus.key, previous);
-        pins.carry(focus && focusKey !== null ? { key: focusKey, record: focus.record } : null);
-
+        position.restore(place);
+        pins.carry(focus);
         staleList.refreshed();
         onTakenOver();
-        return reordered;
+        return false;
       },
       () => position.approach(),
     );

@@ -88,9 +88,9 @@ function write(): void {
   if (!watched?.isConnected) return;
   const rows = watched.querySelectorAll("[data-turbo-virtual-list] > [id]");
   part("mounted").textContent = String(rows.length);
-  part("total").textContent = String(watched.keys.length);
+  part("total").textContent = String(watched.count);
   part("place").textContent = describe(watched.place);
-  part("version").textContent = watched.getAttribute("version");
+  part("version").textContent = watched.version;
   part("stale").textContent = watched.stale ? "yes" : "no";
 }
 

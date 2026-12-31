@@ -23,6 +23,6 @@ document.addEventListener("submit", async (event) => {
   // Null also when the reader scrolled or pressed a key meanwhile, or a page failed.
   // In a list that is out of date it is null each time, until a refresh.
   if (list.stale) status.textContent = "This list is out of date.";
-  else if (list.keys.includes(key)) status.textContent = "Did not get there. Try again.";
-  else status.textContent = "No such message";
+  // The list knows the rows that it has seen, and not whether there is one it has not.
+  else status.textContent = "Did not get there, or no such message.";
 });

@@ -24,7 +24,10 @@ export function captureFocus(list: HTMLElement): FocusRecord | null {
   if (!element || !row) return null;
   // Any element, as the one with focus need not be among them.
   const targets: readonly Element[] = focusTargets(row);
-  return { key: keyOf(row), nth: targets.indexOf(element), element };
+  const key = keyOf(row);
+  // In a row that nobody knows there is nothing to bring focus back to.
+  if (key === undefined) return null;
+  return { key, nth: targets.indexOf(element), element };
 }
 
 /**

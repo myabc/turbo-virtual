@@ -64,7 +64,9 @@ export class PinnedRows {
     const blurred = this.#blurred;
     if (blurred?.hidden) {
       // A script may have dropped the pin while renders were suspended.
-      if (this.#canHold(blurred.row, blurred.focusSelector)) this.#held = keyOf(blurred.row);
+      if (this.#canHold(blurred.row, blurred.focusSelector)) {
+        this.#held = keyOf(blurred.row) ?? null;
+      }
       this.#blurred = null;
     } else if (blurred && !blurred.row.contains(this.#list.ownerDocument.activeElement)) {
       this.#blurred = null;
@@ -124,15 +126,16 @@ export class PinnedRows {
       "focusout",
       ({ target, relatedTarget }) => {
         const row = rowOf(this.#list, target as Node);
-        const key = keyOf(row ?? this.#list);
+        const key = row ? keyOf(row) : undefined;
+        const isPinned = key !== undefined && this.#keys.has(key);
         const doc = this.#list.ownerDocument;
-        if (row && doc.activeElement === target && !doc.hasFocus() && this.#keys.has(key)) {
+        if (row && doc.activeElement === target && !doc.hasFocus() && isPinned) {
           // The default pins on focus even when an explicit pin masks the loss of
           // :focus-within at window blur. For a custom selector, infer it from the loss.
           const pinsOnFocus = this.selector === DEFAULT_PIN || !row.matches(this.selector);
           this.#blurred = { row, focusSelector: pinsOnFocus ? this.selector : null, hidden: false };
         }
-        if (isHidden() && this.#keys.has(key)) this.#held = key;
+        if (isHidden() && isPinned) this.#held = key;
         // Focus moving inside the list is judged on arrival: in between, no row has
         // it, and a row that is only passed through would be updated.
         else if (!this.#list.contains(relatedTarget as Node | null)) focusLeftRow();
@@ -255,7 +258,13 @@ function hasMovedOn(doc: Document, record: FocusRecord): boolean {
 
 /** Keys of the rows of `list` that match `selector`. */
 function pinnedKeys(list: HTMLElement, selector: string): Set<string> {
-  return new Set([...list.children].filter((row) => row.matches(selector)).map(keyOf));
+  const keys = new Set<string>();
+  for (const row of list.children) {
+    // A placeholder that nobody knows the row of is no row to pin.
+    const key = row.matches(selector) ? keyOf(row) : undefined;
+    if (key !== undefined) keys.add(key);
+  }
+  return keys;
 }
 
 function sameKeys(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
