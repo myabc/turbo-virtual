@@ -30,12 +30,19 @@ function complaints(page: Page): string[] {
   return found;
 }
 
-/** The index in `keys` of the top row in view. */
+/** The top row in view, a placeholder too: its id, empty for a placeholder, and its index. */
+function topRow(page: Page): Promise<{ id: string; index: number }> {
+  return page.locator("#list").evaluate((host) => {
+    const top = host.getBoundingClientRect().top + host.clientTop;
+    const rows = [...host.querySelector("[data-turbo-virtual-list]")!.children];
+    const row = rows.find((candidate) => candidate.getBoundingClientRect().bottom > top + 0.5);
+    return { id: row?.id ?? "", index: Number(row?.getAttribute("data-index") ?? -1) };
+  });
+}
+
+/** The index in the list of the top row in view. */
 async function topIndex(page: Page): Promise<number> {
-  const key = (await place(page))?.key;
-  return page.locator("#list").evaluate((host, key) => {
-    return (host as HTMLElement & { keys: string[] }).keys.indexOf(key ?? "");
-  }, key);
+  return (await topRow(page)).index;
 }
 
 /** Scrolls with the wheel until the row at `index` or a later one is at the top, with content. */
@@ -73,12 +80,17 @@ test("the index lists the six scenarios, and the element is defined", async ({ p
 const FROM_THE_START = ["/basic", "/live", "/frame", "/stale", "/without-turbo"];
 
 for (const path of FROM_THE_START) {
-  test(`${path} windows its list`, async ({ page }) => {
+  test(`${path} windows its list`, async ({ page, request }) => {
     const found = complaints(page);
     await page.goto(path);
 
     const list = page.locator("#list");
-    const keys = await list.evaluate((host) => (host as HTMLElement & { keys: string[] }).keys);
+    const { keys } = await order(request);
+    expect(await list.evaluate((host) => (host as HTMLElement & { count: number }).count)).toBe(
+      keys.length,
+    );
+    // The page is told how many rows there are, and never which.
+    expect(await list.getAttribute("keys")).toBeNull();
     expect(keys.length).toBeGreaterThan(1000);
     expect(await page.locator("#rows > *").count()).toBeLessThan(150);
 
@@ -95,7 +107,7 @@ for (const path of FROM_THE_START) {
 
 /** The first and the last key of the list, in its own order. */
 async function endKeys(page: Page): Promise<{ first: string; last: string }> {
-  const keys = (await page.locator("#list").getAttribute("keys"))!.split(" ");
+  const { keys } = await order(page.request, "log");
   return { first: keys[0]!, last: keys.at(-1)! };
 }
 
@@ -152,7 +164,8 @@ test("go to a message that does not exist says so", async ({ page }) => {
   const status = page.getByRole("status");
   await field.fill("msg_0");
   await field.press("Enter");
-  await expect(status).toHaveText("No such message");
+  // The server said that there is none; `reveal()` says no more than that it did not get there.
+  await expect(status).toHaveText("Did not get there, or no such message.");
 
   await field.fill("msg_2");
   await field.press("Enter");
@@ -162,31 +175,102 @@ test("go to a message that does not exist says so", async ({ page }) => {
 
 test("/rows answers only what the contract allows", async ({ page, request }) => {
   await page.goto("/basic");
-  const version = await page.locator("#list").getAttribute("version");
+  const version = (await page.locator("#list").getAttribute("version"))!;
+  const wrapper = (text: string) => /^<turbo-virtual-list ([^>]*)>/.exec(text)?.[1];
 
-  const first = await request.get("/rows?list=mailbox&offset=0");
+  const first = await request.get("/rows?list=mailbox&offset=0&limit=32");
   expect(first.status()).toBe(200);
   expect(first.headers()["content-type"]).toBe("text/html; charset=utf-8");
-  expect(first.headers()["x-turbo-virtual-version"]).toBe(version);
+  expect(first.headers()["x-turbo-virtual-version"]).toBeUndefined();
+  expect(wrapper(await first.text())).toBe(`count="10000" offset="0" version="${version}"`);
   expect((await first.text()).match(/<li /g)).toHaveLength(32);
 
-  const last = await request.get("/rows?list=mailbox&offset=9984");
+  // The last 16 rows, and not 32 that begin earlier.
+  const last = await request.get("/rows?list=mailbox&offset=9984&limit=32");
   expect(last.status()).toBe(200);
+  expect(wrapper(await last.text())).toBe(`count="10000" offset="9984" version="${version}"`);
   expect((await last.text()).match(/<li /g)).toHaveLength(16);
 
-  const beyond = await request.get("/rows?list=mailbox&offset=10016");
+  // Past the end there are no rows, and the offset that was asked for is said again.
+  const beyond = await request.get("/rows?list=mailbox&offset=10016&limit=32");
   expect(beyond.status()).toBe(200);
-  expect(beyond.headers()["x-turbo-virtual-version"]).toBe(version);
-  expect(await beyond.text()).toBe("");
+  expect(wrapper(await beyond.text())).toBe(`count="10000" offset="10016" version="${version}"`);
+  expect((await beyond.text()).match(/<li /g)).toBeNull();
 
-  for (const offset of ["", "&offset=", "&offset=-32", "&offset=abc", "&offset=5"]) {
-    const response = await request.get(`/rows?list=mailbox${offset}`);
-    expect(response.status(), offset).toBe(400);
+  // Any offset, with as many rows as are asked for.
+  const odd = await request.get("/rows?list=mailbox&offset=5&limit=3");
+  expect((await odd.text()).match(/<li id="[^"]+"/g)).toEqual(
+    ["msg_6", "msg_7", "msg_8"].map((id) => `<li id="${id}"`),
+  );
+
+  for (const query of [
+    "",
+    "&offset=&limit=32",
+    "&offset=-32&limit=32",
+    "&offset=abc&limit=32",
+    "&offset=1.5&limit=32",
+    "&offset=0",
+    "&offset=0&limit=0",
+    "&offset=0&limit=-1",
+    "&offset=0&limit=abc",
+    "&offset=0&limit=1001",
+    "&locate=",
+    "&locate=msg_1&offset=0",
+    "&locate=msg_1&limit=32",
+    "&locate=msg_1&locate=msg_2",
+  ]) {
+    const response = await request.get(`/rows?list=mailbox${query}`);
+    expect(response.status(), query).toBe(400);
   }
   for (const list of ["list=nope&", "list=toString&", ""]) {
-    const response = await request.get(`/rows?${list}offset=0`);
+    const response = await request.get(`/rows?${list}offset=0&limit=32`);
     expect(response.status(), list).toBe(404);
   }
+});
+
+test("/rows says where rows are, and which the list does not have", async ({ page, request }) => {
+  await page.goto("/basic");
+  const version = (await page.locator("#list").getAttribute("version"))!;
+  const lookup = async () => {
+    const response = await request.get("/rows?list=mailbox&locate=msg_9000%20msg_0%20msg_1");
+    expect(response.status()).toBe(200);
+    return (await response.text()).replaceAll("\n", "");
+  };
+  expect(await lookup()).toBe(
+    `<turbo-virtual-list count="10000" version="${version}"><template data-turbo-virtual-locate>` +
+      '<data value="msg_9000" data-index="8999"></data>' +
+      '<data value="msg_0" data-missing></data>' +
+      '<data value="msg_1" data-index="0"></data>' +
+      "</template></turbo-virtual-list>",
+  );
+
+  // After a change: the count and the places of the order that is.
+  expect(await change(request, "add")).toBe(204);
+  const now = await order(request);
+  expect(now.keys).toHaveLength(10_001);
+  expect(await lookup()).toBe(
+    `<turbo-virtual-list count="10001" version="${now.version}"><template data-turbo-virtual-locate>` +
+      '<data value="msg_9000" data-index="9000"></data>' +
+      '<data value="msg_0" data-missing></data>' +
+      '<data value="msg_1" data-index="1"></data>' +
+      "</template></turbo-virtual-list>",
+  );
+});
+
+test("no page is sent the whole order", async ({ page, request }) => {
+  expect((await request.get("/order?list=mailbox")).status()).not.toBe(200);
+  for (const path of ["/basic", "/live", "/stale", "/without-turbo", "/log", "/frame/list"]) {
+    const body = await (await request.get(path)).text();
+    expect(body, path).not.toContain(" keys=");
+    expect(body.match(/<li /g)!.length, path).toBeLessThanOrEqual(33);
+  }
+  await page.goto("/basic");
+  const list = page.locator("#list");
+  await expect(list).toHaveAttribute("count", "10000");
+  await expect(list).toHaveAttribute("offset", "0");
+  await page.goto("/log");
+  await expect(list).toHaveAttribute("count", "3000");
+  await expect(list).toHaveAttribute("offset", "2976");
 });
 
 test("reset sends a form back to its page, and never to another origin", async ({ request }) => {
@@ -230,7 +314,7 @@ test("go to a message that could not be loaded does not call it missing", async 
   await page.route("**/rows?*", (route) => route.abort());
   await page.getByLabel("Go to message").fill("msg_5000");
   await page.getByRole("button", { name: "Go" }).click();
-  await expect(page.locator("#go-to-status")).toHaveText("Did not get there. Try again.");
+  await expect(page.locator("#go-to-status")).toHaveText("Did not get there, or no such message.");
 });
 
 /** Whether the list knows that it is out of date. */
@@ -347,12 +431,31 @@ test("the status panel names a page of rows that failed", async ({ page }) => {
   await expect(status(page, "events").getByText(/^error at offset [1-9]\d*$/)).not.toHaveCount(0);
 });
 
-/** The order the server has now. */
-async function order(request: APIRequestContext): Promise<{ keys: string[]; version: string }> {
-  const response = await request.get("/order?list=mailbox");
-  expect(response.status()).toBe(200);
-  const { keys, version } = (await response.json()) as { keys: string; version: string };
-  return { keys: keys.split(" "), version };
+/**
+ * The order the server has now, read as the list reads it: page by page. Nothing answers
+ * with all of it at once.
+ */
+async function order(
+  request: APIRequestContext,
+  list = "mailbox",
+): Promise<{ keys: string[]; version: string }> {
+  for (;;) {
+    const keys: string[] = [];
+    const versions = new Set<string>();
+    let count = Infinity;
+    for (let offset = 0; offset < count; offset += 1000) {
+      // oxlint-disable-next-line no-await-in-loop -- one page after the other
+      const response = await request.get(`/rows?list=${list}&offset=${offset}&limit=1000`);
+      expect(response.status()).toBe(200);
+      // oxlint-disable-next-line no-await-in-loop
+      const text = await response.text();
+      count = Number(/ count="(\d+)"/.exec(text)![1]);
+      versions.add(/ version="([^"]+)"/.exec(text)![1]!);
+      keys.push(...[...text.matchAll(/<li id="([^"]+)"/g)].map((match) => match[1]!));
+    }
+    // Pages of two orders are of no use: once more then.
+    if (versions.size === 1 && keys.length === count) return { keys, version: [...versions][0]! };
+  }
 }
 
 /** Sends a change as a script does, and answers the status. */
@@ -391,35 +494,23 @@ function changesFrom(page: Page): string[] {
   return paths;
 }
 
-test("/order answers the order and its version", async ({ page, request }) => {
-  await page.goto("/live");
-  const response = await request.get("/order?list=mailbox");
-  expect(response.headers()["content-type"]).toBe("application/json");
-  const list = page.locator("#list");
-  expect(await response.json()).toEqual({
-    keys: await list.getAttribute("keys"),
-    version: await list.getAttribute("version"),
-  });
-  for (const query of ["", "?list=nope", "?list=toString"]) {
-    expect((await request.get(`/order${query}`)).status(), query).toBe(404);
-  }
-});
-
-test("a change on the server morphs, and the reader stays", async ({ page }) => {
+test("a change on the server morphs, and the reader stays", async ({ page, request }) => {
   const found = complaints(page);
   // With a query, as only a redirect to the very same URL is morphed.
   await page.goto("/live?a=1&b=%20");
   await goTo(page, "msg_4000", 30);
   const list = page.locator("#list");
-  const version = (await list.getAttribute("version"))!;
-  const keys = (await list.getAttribute("keys"))!.split(" ");
+  const { keys, version } = await order(request);
+  await expect(list).toHaveAttribute("version", version);
 
   expect(await renderAfter(page, () => page.getByRole("button", { name: "Shuffle" }).click())).toBe(
     "morph",
   );
 
   await expect(list).not.toHaveAttribute("version", version);
-  const shuffled = (await list.getAttribute("keys"))!.split(" ");
+  const now = await order(request);
+  await expect(list).toHaveAttribute("version", now.version);
+  const shuffled = now.keys;
   expect(shuffled).not.toEqual(keys);
   expect(shuffled.toSorted()).toEqual(keys.toSorted());
   // The rows around it are others, and could still push it away as they load.
@@ -488,8 +579,8 @@ test("a button does not act on a row that has not loaded", async ({ page, reques
   await page.locator("#list").hover({ position: { x: 5, y: 300 } });
   await page.mouse.wheel(0, 60_000);
   await expect.poll(() => topIndex(page)).toBeGreaterThan(200);
-  const top = (await place(page))!.key;
-  await expect(page.locator(`[id="${top}"]`)).not.toBeAttached();
+  // A placeholder: the message that belongs there has not come.
+  expect((await topRow(page)).id).toBe("");
 
   const line = page.getByRole("status");
   const remove = page.getByRole("button", { name: "Remove the top message" });
@@ -530,7 +621,7 @@ test("a button does not act on a list that is out of date", async ({ page, reque
 async function messageHtml(request: APIRequestContext, id: string): Promise<string> {
   const index = (await order(request)).keys.indexOf(id);
   const offset = index - (index % 32);
-  const rows = await (await request.get(`/rows?list=mailbox&offset=${offset}`)).text();
+  const rows = await (await request.get(`/rows?list=mailbox&offset=${offset}&limit=32`)).text();
   const html = rows.split("</li>").find((row) => row.includes(`<li id="${id}" `));
   expect(html, id).toBeDefined();
   return html!;
@@ -588,7 +679,7 @@ test("a change that is refused says so on the page that comes back", async ({ pa
   await expect(line).toHaveText("That change was not made: the list had changed. Try again.");
   expect(await order(request)).toEqual(now);
   await expect(list).toHaveAttribute("version", now.version);
-  await expect(list).toHaveAttribute("keys", now.keys.join(" "));
+  await expect(list).toHaveAttribute("count", String(now.keys.length));
   await expect(page).toHaveURL("/live?a=1");
 
   // It is said once, and to nobody else.
@@ -881,7 +972,7 @@ test("a change whose answer is lost shows in the frame", async ({ page, request 
   await expect(page.locator("#change-status")).toHaveText(RECONCILED);
   const now = await order(request);
   expect(now.keys).toHaveLength(10_001);
-  await expect(list).toHaveAttribute("keys", now.keys.join(" "));
+  await expect(list).toHaveAttribute("count", String(now.keys.length));
   await expect(list).toHaveAttribute("version", now.version);
 });
 
@@ -975,7 +1066,7 @@ for (const [path, name] of [
     await expect(page.locator("#change-status")).toHaveText(RECONCILED);
     const now = await order(request);
     expect(now.version).not.toBe(version);
-    await expect(list).toHaveAttribute("keys", now.keys.join(" "));
+    await expect(list).toHaveAttribute("count", String(now.keys.length));
     await expect(list).toHaveAttribute("version", now.version);
   });
 }
@@ -1144,19 +1235,18 @@ test("the list works on a page that never loaded Turbo", async ({ page, request 
 
   const list = page.locator("#list");
   await goTo(page, "msg_4000", 30);
-  const keys = (await list.getAttribute("keys"))!.split(" ");
+  const { keys, version } = await order(request);
   const answered = page.waitForResponse("**/mailbox/shuffle");
   await page.getByRole("button", { name: "Shuffle on the server" }).click();
   expect((await answered).status()).toBe(204);
   const now = await order(request);
   expect(now.keys).not.toEqual(keys);
   // The page does not know yet.
-  expect((await list.getAttribute("keys"))!.split(" ")).toEqual(keys);
+  await expect(list).toHaveAttribute("version", version);
 
   await page.getByRole("button", { name: "Load the new order" }).click();
 
   await expect(list).toHaveAttribute("version", now.version);
-  expect((await list.getAttribute("keys"))!.split(" ")).toEqual(now.keys);
   await expect(page.locator("#rows > :not([id])")).toHaveCount(0);
   const rows = await page
     .locator("#rows > *")
@@ -1184,7 +1274,7 @@ test("every link to the page without Turbo leaves Turbo", async ({ page }) => {
 test("an order that could not be loaded leaves the list as it is", async ({ page }) => {
   await page.goto("/without-turbo");
   const version = (await page.locator("#list").getAttribute("version"))!;
-  await page.route("**/order?*", (route) => route.fulfill({ status: 500 }));
+  await page.route("**/rows?*", (route) => route.fulfill({ status: 500 }));
   await page.getByRole("button", { name: "Load the new order" }).click();
   await expect(page.locator("#change-status")).toHaveText("The new order could not be loaded.");
   await expect(page.locator("#list")).toHaveAttribute("version", version);
@@ -1199,18 +1289,17 @@ test("the older of two answers does not undo the newer", async ({ page, request 
   const answered = new Promise<void>((resolve) => (answer = resolve));
   // Has its answer from the server at once, and brings it to the page last.
   await page.route(
-    "**/order?*",
+    "**/rows?*",
     async (route) => {
       const response = await route.fetch();
       answer();
       await released;
-      await route.fulfill({ response });
+      // The list has given the request up by then, as a later refresh came.
+      await route.fulfill({ response }).catch(() => {});
     },
     { times: 1 },
   );
-  const asked = page.waitForRequest("**/order?*");
   await load.click();
-  const first = await asked;
   await answered;
 
   expect(await change(request, "shuffle")).toBe(204);
@@ -1219,10 +1308,11 @@ test("the older of two answers does not undo the newer", async ({ page, request 
   await expect(page.locator("#list")).toHaveAttribute("version", version);
 
   release();
-  await (await first.response())!.finished();
   // Long enough for the page to have acted on it.
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
   await expect(page.locator("#list")).toHaveAttribute("version", version);
+  // The refresh that was replaced is no failure to tell of.
+  await expect(page.locator("#change-status")).toBeEmpty();
 });
 
 test("the count on the page follows the order that is loaded", async ({ page, request }) => {
@@ -1292,8 +1382,7 @@ test("a reader who has scrolled up in the log stays put", async ({ page }) => {
 
 test("append adds as many lines as it is asked to", async ({ request }) => {
   const total = async () => {
-    const response = await request.get("/order?list=log");
-    return ((await response.json()) as { keys: string }).keys.split(" ").length;
+    return (await order(request, "log")).keys.length;
   };
   expect(await change(request, "append", { list: "log", count: "2" })).toBe(204);
   expect(await total()).toBe(3002);
@@ -1344,7 +1433,7 @@ async function choose(page: Page, rows: string): Promise<void> {
  */
 async function heldRows(request: APIRequestContext): Promise<{ response: Promise<APIResponse> }> {
   expect(await answerRows(request, "held")).toBe(204);
-  const response = request.get("/rows?list=mailbox&offset=320");
+  const response = request.get("/rows?list=mailbox&offset=320&limit=32");
   await expect.poll(async () => (await settings(request)).held).toBe(1);
   return { response };
 }
@@ -1389,7 +1478,7 @@ test("the settings refuse what they do not know", async ({ request }) => {
     expect(await answerRows(request, rows), rows).toBe(400);
   }
   expect(await settings(request)).toEqual({ rows: "failing", held: 0 });
-  const failed = await request.get("/rows?list=mailbox&offset=32");
+  const failed = await request.get("/rows?list=mailbox&offset=32&limit=32");
   expect(failed.status()).toBe(503);
   expect(failed.headers()["content-type"]).toBe("text/plain; charset=utf-8");
 });
@@ -1397,7 +1486,7 @@ test("the settings refuse what they do not know", async ({ request }) => {
 test("slow rows take their time", async ({ request }) => {
   expect(await answerRows(request, "slow")).toBe(204);
   const start = performance.now();
-  const response = await request.get("/rows?list=mailbox&offset=32");
+  const response = await request.get("/rows?list=mailbox&offset=32&limit=32");
   expect(performance.now() - start).toBeGreaterThanOrEqual(790);
   expect((await response.text()).match(/<li /g)).toHaveLength(32);
 });
@@ -1515,10 +1604,22 @@ function postFrom(
 
 const CHANGING = ["/mailbox/reset", "/mailbox/shuffle", "/settings", "/settings/release"];
 
+/**
+ * Where fifty messages are, with the count and the version of the order: another after any
+ * change of it. A lookup is answered also while pages of rows are held.
+ */
+async function whereabouts(request: APIRequestContext): Promise<string> {
+  const ids = Array.from({ length: 50 }, (_, i) => `msg_${i * 200 + 1}`).join("%20");
+  const response = await request.get(`/rows?list=mailbox&locate=${ids}`);
+  expect(response.status()).toBe(200);
+  return response.text();
+}
+
 for (const path of CHANGING) {
   test(`${path} refuses a page of another site`, async ({ request }) => {
     const rows = await heldRows(request);
-    const before = await order(request);
+    const before = await whereabouts(request);
+    expect(before).toContain('<data value="msg_9801" data-index="9800">');
     const foreign: Record<string, string>[] = [
       { origin: "http://evil.example" },
       { origin: "null" },
@@ -1533,7 +1634,7 @@ for (const path of CHANGING) {
     for (const headers of foreign) {
       const name = JSON.stringify(headers);
       expect((await postFrom(request, path, headers)).status(), name).toBe(403);
-      expect(await order(request), name).toEqual(before);
+      expect(await whereabouts(request), name).toBe(before);
       expect(await settings(request), name).toEqual({ rows: "held", held: 1 });
     }
     expect(await answerRows(request, "normal")).toBe(204);
@@ -1558,7 +1659,7 @@ test("a held request whose reader has gone is forgotten", async ({ page, request
   expect(await answerRows(request, "held")).toBe(204);
   const reader = await page.evaluateHandle(() => {
     const reader = new AbortController();
-    fetch("/rows?list=mailbox&offset=320", { signal: reader.signal }).catch(() => {});
+    fetch("/rows?list=mailbox&offset=320&limit=32", { signal: reader.signal }).catch(() => {});
     return reader;
   });
   await expect.poll(async () => (await settings(request)).held).toBe(1);

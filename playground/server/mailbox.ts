@@ -1,5 +1,6 @@
 // The data of the playground, in memory and shared by every tab. What a server
-// owes the element is here: an order of ids, a version of that order, and pages.
+// owes the element is here: a count of rows in an order, a version of that order,
+// pages of it, and where a row is in it.
 
 export const PAGE_SIZE = 32;
 
@@ -15,13 +16,15 @@ export interface Message {
 }
 
 export interface Mailbox {
-  /** The ids in order; a fresh array. */
+  /** The ids in order; a fresh array. For the server alone: no page is sent them all. */
   readonly keys: string[];
   /** `${boot}-${structure}`: changes with the order, not with the content. */
   readonly version: string;
   readonly size: number;
-  /** PAGE_SIZE messages from the offset, or fewer at the end. */
-  page(offset: number): Message[];
+  /** `limit` messages from the offset, PAGE_SIZE unless told, or fewer at the end. */
+  page(offset: number, limit?: number): Message[];
+  /** Where a message is in the order, or -1. */
+  indexOf(id: string): number;
   add(): Message;
   append(count: number): Message[];
   remove(id: string): boolean;
@@ -134,7 +137,8 @@ export function createMailbox(options: { prefix: string; size: number; boot: str
     get size() {
       return messages.length;
     },
-    page: (offset) => messages.slice(offset, offset + PAGE_SIZE),
+    page: (offset, limit = PAGE_SIZE) => messages.slice(offset, offset + limit),
+    indexOf,
     add() {
       const added = { ...message(prefix, nextId++), unread: true };
       messages.unshift(added);

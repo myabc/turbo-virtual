@@ -7,7 +7,7 @@ export function startStale(): void {
   document.addEventListener("turbo-virtual:stale", update);
   // The list has no event for being up to date again, but only a render makes it so
   // here. A render also hides the bar, as it is hidden in the server's HTML. Where a
-  // refresh can bring the same `keys` and `version`, the list turns up to date only
+  // refresh can bring the same `count` and `version`, the list turns up to date only
   // later, with a page of rows, and this would leave the bar in view until then.
   document.addEventListener("turbo:render", update);
 

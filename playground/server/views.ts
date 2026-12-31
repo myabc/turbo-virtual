@@ -177,8 +177,32 @@ export function rowHtml(message: Message): string {
 </li>`;
 }
 
-export function rowsHtml(list: Mailbox, offset: number): string {
-  return list.page(offset).map(rowHtml).join("\n");
+export function rowsHtml(list: Mailbox, offset: number, limit = PAGE_SIZE): string {
+  return list.page(offset, limit).map(rowHtml).join("\n");
+}
+
+/**
+ * What `/rows` answers: the rows from `offset` on, in an element that says how many rows
+ * the list has, where these begin and which order they are of. Past the end there are no
+ * rows, and the rest is said all the same.
+ */
+export function pageHtml(list: Mailbox, offset: number, limit: number): string {
+  const { size, version } = list;
+  return `<turbo-virtual-list count="${size}" offset="${offset}" version="${escape(version)}"><template data-turbo-virtual-list>
+${rowsHtml(list, offset, limit)}
+</template></turbo-virtual-list>`;
+}
+
+/** What `/rows` answers to `locate`: where each of the rows is, or that the list has none such. */
+export function locationsHtml(list: Mailbox, ids: readonly string[]): string {
+  const entries = ids.map((id) => {
+    const index = list.indexOf(id);
+    const where = index === -1 ? "data-missing" : `data-index="${index}"`;
+    return `<data value="${escape(id)}" ${where}></data>`;
+  });
+  return `<turbo-virtual-list count="${list.size}" version="${escape(list.version)}"><template data-turbo-virtual-locate>
+${entries.join("\n")}
+</template></turbo-virtual-list>`;
 }
 
 /** What the URL of a page says about its list. */
@@ -208,8 +232,12 @@ export function listHtml(name: ListName, options: ListSettings & { anchor?: "end
   const attributes = [
     `id="list"`,
     `src="${escape(`/rows?list=${name}`)}"`,
-    `keys="${escape(list.keys.join(" "))}"`,
+    // How many rows there are, and where those in the page begin: never which rows.
+    `count="${list.size}"`,
+    `offset="${inline}"`,
     `version="${escape(list.version)}"`,
+    // Rows are looked up by their ids where the pages come from.
+    "locate",
     `page-size="${PAGE_SIZE}"`,
     `estimated-height="${ESTIMATE}"`,
     options.anchor === "end" && `anchor="end"`,
@@ -372,7 +400,7 @@ export function withoutTurboPage(settings: ListSettings): string {
     list: settings,
     body: `<h1>Without Turbo</h1>
 <p>Turbo on this page: <span id="has-turbo"></span> <a id="reload" href="${escape(`/without-turbo${listQuery(settings)}`)}" data-turbo="false" hidden>Reload without it</a></p>
-<p>The list scrolls and fetches rows as on the other pages. To follow a change on the server, a script fetches the new order and sets the <code>keys</code> and the <code>version</code> of the list. Scroll to somewhere in the middle first: the message at the top of the view then stays there. At the very start, the list stays at its start.</p>
+<p>The list scrolls and fetches rows as on the other pages. To follow a change on the server, a script calls <code>refresh()</code> on the list, which reads the rows in view anew and takes over the order they are of. Scroll to somewhere in the middle first: the message at the top of the view then stays there. At the very start, the list stays at its start.</p>
 <p>Two things are lost without Turbo:</p>
 <ul>
 <li>A changed message in the DOM has its contents replaced and not morphed, so its child elements are built anew, and changes to the attributes of the row itself wait until the row is next put in the DOM.</li>

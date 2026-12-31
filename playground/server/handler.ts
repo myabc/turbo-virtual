@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { lists, PAGE_SIZE, type ListName, type Mailbox } from "./mailbox.ts";
+import { lists, type ListName, type Mailbox } from "./mailbox.ts";
 import { setNotice, takeNotice } from "./notice.ts";
 import { heldCount, hold, isRowsMode, release, rowsMode, setRowsMode } from "./settings.ts";
 import {
@@ -9,8 +9,9 @@ import {
   indexPage,
   listSettings,
   livePage,
+  locationsHtml,
   logPage,
-  rowsHtml,
+  pageHtml,
   stalePage,
   withoutTurboPage,
   type ListSettings,
@@ -66,7 +67,6 @@ export function handler(
     // Taken for every page, also one that does not show it: later it would mean nothing.
     if (page) return html(response, 200, page(listSettings(searchParams), takeNotice()));
     if (pathname === "/rows") return rows(response, searchParams);
-    if (pathname === "/order") return order(response, searchParams);
     if (pathname === "/settings") {
       return json(response, { rows: rowsMode(), held: heldCount() });
     }
@@ -139,17 +139,32 @@ function isListName(name: string): name is ListName {
   return Object.hasOwn(lists, name);
 }
 
-/** The server contract of the README: a page of bare rows, and the version they belong to. */
+/** The most rows that one request may ask for. */
+const LIMIT = 1000;
+
+/** A whole number as a query has it, from 0 to `max`, or null. */
+function whole(value: string | null, max: number): number | null {
+  if (value === null || !/^\d{1,9}$/.test(value)) return null;
+  const number = Number(value);
+  return number <= max ? number : null;
+}
+
+/**
+ * The server contract of the README: a page of rows from `offset` on, with the count and
+ * the version of the order they are of. With `locate`, where the rows with those ids are.
+ */
 function rows(response: ServerResponse, query: URLSearchParams): void {
   const name = query.get("list") ?? "";
   if (!isListName(name)) return html(response, 404, "");
-  const offset = query.get("offset") ?? "";
-  if (!/^\d+$/.test(offset) || Number(offset) % PAGE_SIZE !== 0) return html(response, 400, "");
   const list = lists[name];
-  const answer = () =>
-    html(response, 200, rowsHtml(list, Number(offset)), {
-      "X-Turbo-Virtual-Version": list.version,
-    });
+  if (query.has("locate")) return locate(response, list, query);
+  const offset = whole(query.get("offset"), Number.MAX_SAFE_INTEGER);
+  const limit = whole(query.get("limit"), LIMIT);
+  // Never fewer rows than were asked for, unless the list ends: so a limit that cannot
+  // be met is refused, and not shortened.
+  if (offset === null || limit === null || limit < 1) return html(response, 400, "");
+  // As the list is when the answer goes out: count, version and rows are of one order.
+  const answer = () => html(response, 200, pageHtml(list, offset, limit));
   // A server of your own only needs the last of these.
   switch (rowsMode()) {
     case "failing":
@@ -170,12 +185,20 @@ function rows(response: ServerResponse, query: URLSearchParams): void {
   }
 }
 
-/** The order of a list and its version, for a script that sets both itself. */
-function order(response: ServerResponse, query: URLSearchParams): void {
-  const name = query.get("list") ?? "";
-  if (!isListName(name)) return html(response, 404, "");
-  const { keys, version } = lists[name];
-  json(response, { keys: keys.join(" "), version });
+/** Where rows are: `locate` has their ids, with a space between them. */
+function locate(response: ServerResponse, list: Mailbox, query: URLSearchParams): void {
+  const asked = query.getAll("locate");
+  const ids = asked.length === 1 ? asked[0]!.split(" ") : [];
+  // A lookup is no page: it has neither of the parameters of one.
+  const isPage = query.has("offset") || query.has("limit");
+  const isAsked = ids.length > 0 && ids.length <= LIMIT && ids.every((id) => id !== "");
+  if (isPage || !isAsked) return html(response, 400, "");
+  if (rowsMode() === "failing") {
+    response.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" });
+    response.end("Rows are set to fail.");
+    return;
+  }
+  html(response, 200, locationsHtml(list, ids));
 }
 
 /** Changes a list as the path says, or refuses to. */
@@ -206,7 +229,7 @@ function append(list: Mailbox, form: URLSearchParams): boolean {
 
 /** Moves a message far down the list, or far up where the list ends before that. */
 function moveFar(list: Mailbox, id: string): boolean {
-  const index = list.keys.indexOf(id);
+  const index = list.indexOf(id);
   return list.move(id, index + FAR < list.size ? index + FAR : index - FAR);
 }
 
