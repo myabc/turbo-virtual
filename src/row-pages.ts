@@ -1,7 +1,11 @@
 import type { StaleDetail } from "./events.ts";
+import { inconsistencyOf, type LookupResult, uniqueKeys, validateLocations } from "./locations.ts";
 import { PageLoader, type Page, type PageRow, type PageSource } from "./page-loader.ts";
 import { RowCache } from "./row-cache.ts";
 import { type RowLocation, type RowOrder, SparseOrder } from "./row-order.ts";
+
+/** Stands in for the offset of a page, where it is a lookup that did not fit the order. */
+const LOOKUP = -1;
 
 /** Pages kept beyond the rows that are mounted. */
 const SPARE_PAGES = 10;
@@ -29,6 +33,8 @@ export interface RowPagesOptions {
   onStale(reason: StaleDetail["reason"]): void;
   /** Called when a page has failed. */
   onError(offset: number, error: unknown): void;
+  /** Called when a lookup has failed, or its answer was malformed. */
+  onLocateError?(keys: readonly string[], error: unknown): void;
 }
 
 /**
@@ -53,6 +59,8 @@ export class RowPages {
   readonly #reported = new Map<number, string>();
   /** Offsets whose page did not fit; asking for it again would loop. */
   readonly #refused = new Set<number>();
+  /** Aborts the lookups of the source that is asked now. */
+  #lookups = new AbortController();
 
   constructor(options: RowPagesOptions) {
     const { source, pageSize, count, version } = options;
@@ -89,6 +97,70 @@ export class RowPages {
   /** Number of positions known. Bounded by the rows mounted, held and still needed. */
   get known(): number {
     return this.#order.known;
+  }
+
+  /** Whether the source can look rows up by their ids. Asked anew each time. */
+  get canLocate(): boolean {
+    return typeof this.#options.source.locate === "function";
+  }
+
+  /**
+   * Finds out where rows are, all of them in one request. Whoever asks has to protect the
+   * keys beforehand, or what is learned is let go of at once.
+   *
+   * What comes back is checked whole before any of it counts: against what was asked,
+   * then against the order that is held. Positions are learned all or none.
+   *
+   * @param keys - Ids of rows; those whose position is known are not asked for.
+   * @param signal - Aborts when the answer is no longer waited for.
+   * @param options - With `includeKnown`, rows that are known are asked for too, and
+   * the answer then has to agree with where they are.
+   */
+  async locate(
+    keys: Iterable<string>,
+    signal?: AbortSignal,
+    options: { includeKnown?: boolean } = {},
+  ): Promise<LookupResult> {
+    const asked = uniqueKeys(keys).filter(
+      (key) => options.includeKnown || this.#order.indexOf(key) === undefined,
+    );
+    if (asked.length === 0) return { status: "located", missing: [] };
+    const { source } = this.#options;
+    // Read once: it can be gone by the time it would be called again.
+    const locate = source.locate?.bind(source);
+    if (!locate) return { status: "unsupported" };
+
+    const run = this.#lookups.signal;
+    const order = this.#order;
+    const given = signal ? AbortSignal.any([run, signal]) : run;
+    // Another order, or another source: the answer is then of something else.
+    const isObsolete = () => given.aborted || order !== this.#order;
+    let answer: unknown;
+    try {
+      answer = await locate({ keys: asked, signal: given });
+      if (isObsolete()) return { status: "obsolete" };
+      validateLocations(answer, asked);
+    } catch (error) {
+      if (isObsolete()) return { status: "obsolete" };
+      const reason = inconsistencyOf(error);
+      if (reason) return this.#contradicted(reason, "lookup");
+      this.#options.onLocateError?.(asked, error);
+      return { status: "failed", error };
+    }
+
+    if (answer.version !== this.#version) return this.#contradicted("version", answer.version);
+    if (answer.count !== order.size) return this.#contradicted("rows", answer.version);
+    const hits = answer.positions.filter((position) => position.missing === undefined);
+    try {
+      order.learn(hits);
+    } catch {
+      // A row where another is known to be, or a known row somewhere else.
+      return this.#contradicted("rows", answer.version);
+    }
+    const missing = answer.positions.flatMap((position) =>
+      position.missing ? [position.key] : [],
+    );
+    return { status: "located", missing };
   }
 
   /** Whether any page is on its way. */
@@ -254,7 +326,27 @@ export class RowPages {
   /** Keeps all HTML for display, but requests it again when wanted. */
   #markStale(): void {
     this.#cache.markAllStale();
-    this.reset();
+    this.#forgetRequests();
+  }
+
+  /** Gives up the lookups that are under way: their answers count for nothing. */
+  #retireLookups(): void {
+    const lookups = this.#lookups;
+    // First, so that a listener who asks again is not given up with the rest.
+    this.#lookups = new AbortController();
+    lookups.abort();
+  }
+
+  /** Aborts the requests for pages and forgets what earlier answers lacked. */
+  #forgetRequests(): void {
+    this.#loader.reset();
+    this.#refused.clear();
+  }
+
+  /** Takes a lookup for evidence that the list is out of date. */
+  #contradicted(reason: StaleDetail["reason"], version: string): LookupResult {
+    this.#reportStale(reason, LOOKUP, version);
+    return { status: "inconsistent", reason };
   }
 
   /**
@@ -263,6 +355,7 @@ export class RowPages {
    */
   sourceChanged(): void {
     this.#isRefreshed = true;
+    this.#retireLookups();
     this.#markStale();
   }
 
@@ -284,13 +377,13 @@ export class RowPages {
   /** {@link RowPages.invalidate} for every row. */
   invalidateAll(): void {
     this.#cache.clear();
-    this.reset();
+    this.#forgetRequests();
   }
 
-  /** Aborts all requests and forgets what earlier answers lacked. */
+  /** Aborts all requests, for pages and for positions, and forgets what earlier answers lacked. */
   reset(): void {
-    this.#loader.reset();
-    this.#refused.clear();
+    this.#forgetRequests();
+    this.#retireLookups();
   }
 
   #isHeld(key: string): boolean {

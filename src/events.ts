@@ -1,3 +1,5 @@
+import type { LocateErrorDetail } from "./locations.ts";
+
 /** Detail of `turbo-virtual:stale`. */
 export interface StaleDetail {
   /**
@@ -24,6 +26,11 @@ export function reportStale(host: HTMLElement, detail: StaleDetail): boolean {
   return host.dispatchEvent(
     new CustomEvent("turbo-virtual:stale", { bubbles: true, cancelable: true, detail }),
   );
+}
+
+/** Says that rows could not be looked up by their ids. */
+export function reportLocateError(host: HTMLElement, detail: LocateErrorDetail): void {
+  host.dispatchEvent(new CustomEvent("turbo-virtual:locate-error", { bubbles: true, detail }));
 }
 
 /** Says that a page of rows could not be loaded. */

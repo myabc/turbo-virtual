@@ -1,4 +1,4 @@
-import { reportLoadError, reportStale } from "./events.ts";
+import { reportLoadError, reportLocateError, reportStale } from "./events.ts";
 import { HttpPageSource } from "./http-page-source.ts";
 import { fitsLayout } from "./layout-limit.ts";
 import { readHostOrder, readInline, readUnsigned, validateRowMarkup } from "./list-markup.ts";
@@ -298,8 +298,15 @@ export class TurboVirtualListElement extends HTMLElement {
       onIdle: (idle) => onTurboIdle(this, idle, signal),
       requestRefresh: () => requestRefresh(this),
     }));
+    const locator = () => this.#locator();
     this.#pages = new RowPages({
-      source: { load: (request) => this.#loadPage(request) },
+      source: {
+        load: (request) => this.#loadPage(request),
+        // Read at each lookup: whether rows can be looked up is for the source of then to say.
+        get locate() {
+          return locator();
+        },
+      },
       pageSize: this.#number("page-size", 32),
       count,
       version,
@@ -307,6 +314,7 @@ export class TurboVirtualListElement extends HTMLElement {
       onChange: () => this.#window.render(),
       onStale: (reason) => staleList.found({ reason }),
       onError: (offset, error) => reportLoadError(this, { offset, error }),
+      onLocateError: (keys, error) => reportLocateError(this, { keys, error }),
     });
     this.#window = new RowWindow({
       host: this,
@@ -416,6 +424,17 @@ export class TurboVirtualListElement extends HTMLElement {
     // Its first render can have the application take the list out.
     if (signal.aborted) return;
     this.#pins.observe(signal);
+  }
+
+  /**
+   * How the source that is set now looks rows up, with the list's id for it to tell its
+   * answer by. Undefined when it cannot: a source that only loads serves a list that is
+   * only scrolled.
+   */
+  #locator(): PageSource["locate"] {
+    const source = this.source;
+    if (typeof source?.locate !== "function") return undefined;
+    return (request) => source.locate!(this.id ? { ...request, hostId: this.id } : request);
   }
 
   /**

@@ -1,4 +1,5 @@
 import { validatePageShape } from "./page-shape.ts";
+import type { LocateRequest, Locations } from "./locations.ts";
 
 /** One row as the server rendered it. */
 export interface PageRow {
@@ -46,6 +47,15 @@ export interface PageSource {
    * `turbo-virtual:error` unless the page is no longer wanted.
    */
   load(request: PageRequest): Promise<Page>;
+  /**
+   * Finds out where rows are, by their ids, without loading them: for a reveal of a row
+   * that the list has not seen, and to keep hold of rows through a refresh. Optional: a
+   * source without it serves a list that is only scrolled.
+   *
+   * @returns One answer for all the keys, of one order. A rejection counts as a failure of
+   * the lookup, and is reported as `turbo-virtual:locate-error`.
+   */
+  locate?(request: LocateRequest): Promise<Locations>;
 }
 
 /**

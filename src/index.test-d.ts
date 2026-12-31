@@ -2,9 +2,14 @@
 import { expectTypeOf } from "vitest";
 import type {
   LoadErrorDetail,
+  LocateErrorDetail,
+  LocateRequest,
+  Locations,
   Page,
   PageRequest,
   PageRow,
+  PageSource,
+  RowLocation,
   StaleDetail,
   TurboVirtualListElement,
 } from "./index.ts";
@@ -45,3 +50,28 @@ expectTypeOf<{
   offset: number;
   version: null;
 }>().not.toExtend<Page>();
+
+// Looking rows up is for a source to offer: one that only loads is one too.
+expectTypeOf<{ load: PageSource["load"] }>().toExtend<PageSource>();
+expectTypeOf<PageSource["locate"]>().toEqualTypeOf<
+  ((request: LocateRequest) => Promise<Locations>) | undefined
+>();
+expectTypeOf<LocateRequest>().toEqualTypeOf<{
+  readonly keys: readonly string[];
+  readonly signal: AbortSignal;
+  readonly hostId?: string;
+}>();
+expectTypeOf<Locations["positions"][number]>().toEqualTypeOf<RowLocation>();
+
+// A row is at an index, the first included, or it is missing: never neither, nor both.
+expectTypeOf<{ key: string; index: 0 }>().toExtend<RowLocation>();
+expectTypeOf<{ key: string; missing: true }>().toExtend<RowLocation>();
+expectTypeOf<{ key: string }>().not.toExtend<RowLocation>();
+expectTypeOf<{ key: string; index: number; missing: true }>().not.toExtend<RowLocation>();
+expectTypeOf<{ key: string; missing: false }>().not.toExtend<RowLocation>();
+
+document.addEventListener("turbo-virtual:locate-error", (event) => {
+  expectTypeOf(event).toEqualTypeOf<CustomEvent<LocateErrorDetail>>();
+  expectTypeOf(event.detail.keys).toEqualTypeOf<readonly string[]>();
+  expectTypeOf(event.detail.error).toEqualTypeOf<unknown>();
+});
