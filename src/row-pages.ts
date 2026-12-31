@@ -93,9 +93,12 @@ export class RowPages {
   /** Whether the HTML of a row cannot be had, as its page has failed, came without it or did not fit. */
   unavailable(key: string): boolean {
     if (this.#isHeld(key)) return false;
+    const index = this.#keys.indexOf(key);
     return (
+      // One that is not in the list will not come.
+      index === undefined ||
       this.#missing.has(key) ||
-      this.#loader.failedAt(this.#pageOf(this.#keys.indexOf(key))) ||
+      this.#loader.failedAt(this.#pageOf(index)) ||
       // One that is not fresh is about to be requested again.
       (this.#unconfirmed.has(key) && this.#cache.isFresh(key))
     );
@@ -202,10 +205,11 @@ export class RowPages {
 
   /** Forgets the HTML of a row, and gives up a request that may bring it as it was. */
   invalidate(key: string): void {
-    if (!this.#keys.has(key)) return;
+    const index = this.#keys.indexOf(key);
+    if (index === undefined) return;
     this.#cache.drop(key);
     this.#missing.delete(key);
-    this.#loader.supersede(this.#pageOf(this.#keys.indexOf(key)));
+    this.#loader.supersede(this.#pageOf(index));
   }
 
   /** {@link RowPages.invalidate} for every row. */

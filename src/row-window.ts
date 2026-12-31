@@ -483,7 +483,9 @@ export class RowWindow {
    */
   #rangeExtractor(pinnedKeys: ReadonlySet<string>): (range: Range) => number[] {
     const keys = this.#options.keys();
-    const pinned = [...pinnedKeys].map((key) => keys.indexOf(key)).filter((index) => index !== -1);
+    const pinned = [...pinnedKeys]
+      .map((key) => keys.indexOf(key))
+      .filter((index) => index !== undefined);
     return (range) =>
       [...new Set([...defaultRangeExtractor(range), ...pinned])].toSorted((a, b) => a - b);
   }

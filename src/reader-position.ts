@@ -30,8 +30,8 @@ export interface ReaderPositionOptions {
   list: HTMLElement;
   /** Whether the list opens, and is held, at its end. */
   opensAtEnd: () => boolean;
-  /** The index of a row, or -1 when it is not in the list. */
-  indexOf: (key: string) => number;
+  /** The index of a row, if it is in the list. */
+  indexOf: (key: string) => number | undefined;
   isPlaceholder: (row: Element) => boolean;
   /** Whether any rows are on their way. */
   isLoading: () => boolean;
@@ -194,8 +194,10 @@ export class ReaderPosition {
   approach(): void {
     const pending = this.#pending;
     if (!pending || !this.#window.isOpen || this.#window.isHidden) return;
+    const index = this.#options.indexOf(pending.key);
+    if (index === undefined) return;
     // Without a scroll event to follow, virtual-core would go on as if scrolling.
-    if (this.#window.scrollToPlace(this.#options.indexOf(pending.key), pending.offset)) {
+    if (this.#window.scrollToPlace(index, pending.offset)) {
       this.#window.syncOffset();
     }
   }
@@ -245,11 +247,17 @@ export class ReaderPosition {
     const { indexOf, isPlaceholder, isLoading, isConfirmed, isUnavailable } = this.#options;
     const row = rows.get(pending.key);
     if (!row || isPlaceholder(row)) {
-      if (this.#reveal) {
-        this.#window.scrollToIndex(indexOf(pending.key), this.#reveal.align);
+      const index = indexOf(pending.key);
+      // Not in the list, so there is nowhere to go.
+      if (index === undefined) {
+        this.release();
         return;
       }
-      this.#window.scrollToPlace(indexOf(pending.key), pending.offset);
+      if (this.#reveal) {
+        this.#window.scrollToIndex(index, this.#reveal.align);
+        return;
+      }
+      this.#window.scrollToPlace(index, pending.offset);
       // Its content will not come, so this is as close as it gets.
       if (isUnavailable(pending.key)) this.release();
       return;

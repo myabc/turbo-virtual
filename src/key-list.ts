@@ -35,9 +35,9 @@ export class KeyList {
     return this.#indexes.has(key);
   }
 
-  /** Position of `key`, or -1 when absent. */
-  indexOf(key: string): number {
-    return this.#indexes.get(key) ?? -1;
+  /** Position of `key`, if it is in the list. */
+  indexOf(key: string): number | undefined {
+    return this.#indexes.get(key);
   }
 
   /** Key at `index`, if any. */
@@ -58,8 +58,9 @@ export class KeyList {
   /** Returns a new list without `key`, or this list when the key is absent. */
   // For the stream support planned next; no caller yet.
   remove(key: string): KeyList {
-    if (!this.has(key)) return this;
-    return new KeyList(this.keys.toSpliced(this.indexOf(key), 1));
+    const index = this.indexOf(key);
+    if (index === undefined) return this;
+    return new KeyList(this.keys.toSpliced(index, 1));
   }
 
   /**
@@ -69,7 +70,7 @@ export class KeyList {
   survivor(key: string, previous: KeyList): string | null {
     if (this.has(key)) return key;
     const from = previous.indexOf(key);
-    if (from === -1) return null;
+    if (from === undefined) return null;
     const kept = (candidate: string) => this.has(candidate);
     return (
       previous.keys.slice(from + 1).find(kept) ??

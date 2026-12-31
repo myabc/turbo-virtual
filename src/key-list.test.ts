@@ -6,7 +6,7 @@ describe("KeyList", () => {
 
   test("lookups", () => {
     expect(abc.indexOf("c")).toBe(2);
-    expect(abc.indexOf("x")).toBe(-1);
+    expect(abc.indexOf("x")).toBeUndefined();
     expect(abc.at(9)).toBeUndefined();
   });
 
