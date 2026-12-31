@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { TurboGlobal } from "@hotwired/turbo";
 import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
-import type { AdminReply } from "../fixtures/server.ts";
+import type { AdminReply, HeightProfile } from "../fixtures/server.ts";
 
 declare global {
   interface Window {
@@ -34,6 +34,10 @@ export interface ListOptions {
   blocking?: boolean;
   /** Whether the page loads Turbo. Default true; without it, `refresh` and `stream` do not work. */
   turbo?: boolean;
+  /** Heights of rows by their number: 88 px, or 48, 88 and 320 px in turn, or mostly 88 px. Default those of the kind. */
+  heightProfile?: HeightProfile;
+  /** One height in px for every row, which the list also takes as its estimate. */
+  rowHeight?: number;
 }
 
 export interface Fixture {
@@ -67,6 +71,8 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
     recover,
     blocking,
     turbo = true,
+    heightProfile,
+    rowHeight,
   } = options;
   const session = randomUUID();
 
@@ -89,6 +95,8 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
   if (recover) query.set("recover", "1");
   if (blocking) query.set("blocking", "1");
   if (!turbo) query.set("turbo", "0");
+  if (heightProfile) query.set("hp", heightProfile);
+  if (rowHeight) query.set("rh", String(rowHeight));
   await page.goto(`${base ? "/nested/list" : "/"}?${query}`);
   await page.waitForFunction(
     (turbo) =>

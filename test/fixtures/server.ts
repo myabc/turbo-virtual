@@ -79,10 +79,31 @@ const versionOf = (keys: string[]): string =>
 const escapeHtml = (text: string): string =>
   text.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 
-function rowHtml(list: List, item: Item, tag = "li"): string {
-  const key = keyOf(list, item);
+/** Heights of rows that do not depend on the kind of list; for tests only. */
+export type HeightProfile = "uniform" | "variable" | "mixed";
+
+const PROFILES: readonly HeightProfile[] = ["uniform", "variable", "mixed"];
+
+/** Border-box height in px of the row numbered `n`, which it keeps wherever it moves. */
+function profileHeight(profile: HeightProfile, n: number): number {
+  if (profile === "uniform") return 88;
+  if (profile === "variable") return [48, 88, 320][n % 3]!;
+  const digit = n % 10;
+  return digit === 0 ? 48 : digit === 5 ? 320 : 88;
+}
+
+function rowStyle(list: List, item: Item, shape?: Shape): string {
+  const fixed =
+    shape?.rowHeight ?? (shape?.heightProfile && profileHeight(shape.heightProfile, item.n));
+  if (fixed) return ` style="height:${fixed}px;overflow:hidden"`;
   const height = 40 + ((item.n * 7919) % 8) * 45;
-  const style = list.kind === "cards" ? "" : ` style="min-height:${height}px"`;
+  return list.kind === "cards" ? "" : ` style="min-height:${height}px"`;
+}
+
+function rowHtml(list: List, item: Item, shape?: Shape): string {
+  const key = keyOf(list, item);
+  const tag = shape?.tags?.[1] ?? "li";
+  const style = rowStyle(list, item, shape);
   // The input has no value attribute on purpose: a Turbo morph clears it.
   return (
     `<${tag} id="${key}" tabindex="0"${style}><b>${key}</b> ` +
@@ -94,7 +115,7 @@ function rowHtml(list: List, item: Item, tag = "li"): string {
 const rowsHtml = (list: List, offset: number, shape: Shape, q = list.q): string =>
   matching(list, q)
     .slice(offset, offset + shape.pageSize)
-    .map((item) => rowHtml(list, item, shape.tags?.[1]))
+    .map((item) => rowHtml(list, item, shape))
     .join("\n");
 
 /** What the list and `/rows` must agree on. */
@@ -102,6 +123,10 @@ interface Shape {
   pageSize: number;
   /** Tags of the list and its rows instead of `ul` and `li`; then there is no placeholder template. */
   tags: [list: string, row: string] | null;
+  /** Heights of rows by their number, in place of those of the kind. */
+  heightProfile: HeightProfile | null;
+  /** One height in px for every row, which is also the list's estimate. */
+  rowHeight: number | null;
 }
 
 function shapeOf(params: URLSearchParams): Shape {
@@ -109,12 +134,17 @@ function shapeOf(params: URLSearchParams): Shape {
   return {
     pageSize: Number(params.get("pagesize")) || PAGE_SIZE,
     tags: list && row ? [list, row] : null,
+    heightProfile: PROFILES.find((profile) => profile === params.get("hp")) ?? null,
+    rowHeight: Number(params.get("rh")) || null,
   };
 }
 
-function addShape(query: URLSearchParams, { pageSize, tags }: Shape): void {
+function addShape(query: URLSearchParams, shape: Shape): void {
+  const { pageSize, tags, heightProfile, rowHeight } = shape;
   if (pageSize !== PAGE_SIZE) query.set("pagesize", String(pageSize));
   if (tags) query.set("tags", tags.join(","));
+  if (heightProfile) query.set("hp", heightProfile);
+  if (rowHeight) query.set("rh", String(rowHeight));
 }
 
 interface PageOptions extends Shape {
@@ -159,7 +189,8 @@ function hostHtml(options: PageOptions, n: 1 | 2): string {
   list.prefix = n === 2 ? "t-" : "";
 
   const suffix = n === 1 ? "" : `-${n}`;
-  const { estimate, anchor } = KINDS[kind];
+  const { anchor } = KINDS[kind];
+  const estimate = options.rowHeight ?? KINDS[kind].estimate;
   const keys = keysOf(list);
   const version = versionOf(keys);
   const offset = anchor === "end" ? Math.max(0, keys.length - options.pageSize) : 0;
