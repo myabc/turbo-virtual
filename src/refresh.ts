@@ -66,28 +66,35 @@ export class Refresh {
     if (!this.#before) return;
     const { place, focus } = this.#before;
     const { window, pages, pins, position, staleList, onTakenOver, signal } = this.#options;
-    window.changeKeys(() => {
-      // Catching up loads rows, and the application's source can then take the list out.
-      if (signal.aborted) {
+    window.changeKeys(
+      () => {
+        // Catching up loads rows, and the application's source can then take the list out.
+        if (signal.aborted) {
+          this.abandon();
+          return false;
+        }
+        const previous = pages.keys;
+        const reordered =
+          previous.size !== keys.size || previous.keys.some((key, index) => key !== keys.at(index));
+        const rows = this.#rows.map((html) => ({ key: parseRow(html)?.id ?? "", html }));
+        pages.refreshed(keys, version, rows);
         this.abandon();
-        return;
-      }
-      const previous = pages.keys;
-      const rows = this.#rows.map((html) => ({ key: parseRow(html)?.id ?? "", html }));
-      pages.refreshed(keys, version, rows);
-      this.abandon();
-      // So it can when this gives up requests for them.
-      if (signal.aborted) return;
+        // So it can when this gives up requests for them.
+        if (signal.aborted) return reordered;
 
-      const placeKey = place && keys.survivor(place.key, previous);
-      position.restore(place && placeKey !== null ? { key: placeKey, offset: place.offset } : null);
+        const placeKey = place && keys.survivor(place.key, previous);
+        position.restore(
+          place && placeKey !== null ? { key: placeKey, offset: place.offset } : null,
+        );
 
-      const focusKey = focus && keys.survivor(focus.key, previous);
-      pins.carry(focus && focusKey !== null ? { key: focusKey, record: focus.record } : null);
+        const focusKey = focus && keys.survivor(focus.key, previous);
+        pins.carry(focus && focusKey !== null ? { key: focusKey, record: focus.record } : null);
 
-      staleList.refreshed();
-      onTakenOver();
-    });
-    position.approach();
+        staleList.refreshed();
+        onTakenOver();
+        return reordered;
+      },
+      () => position.approach(),
+    );
   }
 }

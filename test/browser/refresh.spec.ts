@@ -1623,3 +1623,65 @@ for (const listId of [true, false]) {
     expect(await settled(page, warnings)).toEqual([]);
   });
 }
+
+test("a reorder at the same count keeps the reader's row, its focus and its draft", async ({
+  page,
+}) => {
+  // Rows of unequal heights, newest first: row-300 is at index 200.
+  const { admin, refresh, row } = await openList(page, { kind: "feed" });
+  await goTo(page, "row-300", 12);
+  const field = row("row-300").locator("input");
+  await field.fill("draft");
+  const before = await field.elementHandle();
+  await expect(row("row-300")).toHaveAttribute("data-index", "200");
+
+  const { count } = await admin("move", { from: 200, to: 420 });
+  expect(count).toBe(500);
+  await refresh();
+
+  await expect(row("row-300")).toHaveAttribute("data-index", "420");
+  await expectPlace(page, "row-300", 12);
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  await expectPlace(page, "row-300", 12);
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("draft");
+  expect(await field.evaluate((now, then) => now === then, before)).toBe(true);
+});
+
+test("a change of content alone leaves the reader and the heights of rows alone", async ({
+  page,
+}) => {
+  const { admin, refresh, row } = await openList(page, { kind: "feed" });
+  await goTo(page, "row-300", 12);
+  const height = () =>
+    page.locator("#rows").evaluate((list) => list.getBoundingClientRect().height);
+  const before = await height();
+
+  await admin("bump", { id: "row-299" });
+  await refresh();
+
+  await expect(row("row-299").locator(".t")).toHaveText("feed row-299 rev 1");
+  await expectPlace(page, "row-300", 12);
+  // Measured heights are kept: with estimates in their place the list would be another height.
+  expect(await height()).toBe(before);
+});
+
+test("a reorder at the same count leaves a reader at the end there", async ({ page }) => {
+  const { admin, list, refresh, row } = await openList(page, { kind: "thread" });
+  await expect(row("row-500")).toBeInViewport();
+  const fromEnd = () =>
+    list.evaluate((host) => {
+      const last = document.getElementById("row-500")!;
+      return Math.abs(
+        last.getBoundingClientRect().bottom -
+          (host.getBoundingClientRect().top + host.clientTop + host.clientHeight),
+      );
+    });
+  expect(await fromEnd()).toBeLessThanOrEqual(1);
+
+  await admin("move", { from: 100, to: 300 });
+  await refresh();
+
+  await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
+  await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+});

@@ -10,16 +10,20 @@ import {
   type VirtualizerOptions,
   windowScroll,
 } from "@tanstack/virtual-core";
-import type { KeyList } from "./key-list.ts";
 import type { RenderItem } from "./renderer.ts";
 import { RowHeights } from "./row-height.ts";
+import type { RowOrder } from "./row-order.ts";
 import type { Scroller } from "./scroller.ts";
 
 const OVERSCAN = 5;
 
 type ScrollTarget = Scroller["target"];
-type ListVirtualizer = Virtualizer<ScrollTarget, HTMLElement, string>;
-type ListOptions = VirtualizerOptions<ScrollTarget, HTMLElement, string>;
+// Rows are laid out by index: what a row is, the order answers when it is mounted.
+type ListVirtualizer = Virtualizer<ScrollTarget, HTMLElement, number>;
+type ListOptions = VirtualizerOptions<ScrollTarget, HTMLElement, number>;
+
+/** One function for good: virtual-core takes another for other rows, and lays all out again. */
+const indexAsKey = (index: number): number => index;
 
 /** What {@link RowWindowDelegate.mount} left in the list. */
 export interface MountOutput {
@@ -69,7 +73,8 @@ export interface RowWindowOptions {
   host: HTMLElement;
   scroller: Scroller;
   list: HTMLElement;
-  keys: () => KeyList;
+  /** What is known of the order now. Its size is the number of rows to lay out. */
+  order: () => RowOrder;
   estimatedHeight: () => number;
   /** Whether the list opens, and is held, at its end. */
   opensAtEnd: () => boolean;
@@ -98,6 +103,10 @@ export class RowWindow {
   #resizeObserverDepth = 0;
   #rendering = false;
   #renderAgain = false;
+  /** How many changes of layout are under way, during which nothing is rendered. */
+  #holding = 0;
+  /** Whether a render was asked for meanwhile. */
+  #renderOwed = false;
   /** Where the scroller was when we last scrolled, rendered, or noticed a scroll. */
   #settledAt = 0;
   /** Whether virtual-core has scrolled while hidden, which a scroller ignores. */
@@ -242,20 +251,63 @@ export class RowWindow {
   }
 
   /**
-   * Catches up on pending scrolling, runs `apply` to swap keys/state (even while
-   * closed or hidden), then rebuilds virtual-core options and reserves the new height.
+   * Catches up on pending scrolling, runs `apply` to swap the order and state (even while
+   * closed or hidden), then lays the list out anew, reserves its height and has `approach`
+   * scroll to where the reader goes. Nothing is rendered in between: measuring and
+   * scrolling ask for renders, and one against the old offset would take out the rows in
+   * view, request pages nobody reads, or move focus. One render follows at the end.
+   *
+   * @param apply - Answers whether the order of the rows has changed, at whatever count.
    */
-  changeKeys(apply: () => void): void {
+  changeKeys(apply: () => boolean, approach: () => void = () => {}): void {
     this.catchUp();
-    apply();
-    if (!this.#state) return;
-    const { virtualizer, heights } = this.#state;
-    virtualizer.setOptions(this.#virtualizerOptions(heights));
-    this.#options.reserve(virtualizer.getTotalSize());
+    this.#holding++;
+    try {
+      const reordered = apply();
+      if (this.#state) {
+        const { virtualizer, heights } = this.#state;
+        if (reordered) {
+          // First, or the new options would be laid out with heights of other rows.
+          heights.reset();
+          virtualizer.measure();
+        }
+        virtualizer.setOptions(this.#virtualizerOptions(heights));
+        if (reordered) this.#measureMounted(virtualizer, heights);
+        this.#options.reserve(virtualizer.getTotalSize());
+      }
+      approach();
+    } finally {
+      this.#holding--;
+    }
+    if (this.#holding === 0 && this.#renderOwed) this.render();
+  }
+
+  /**
+   * Measures the rows that are mounted and still in the order, at the indexes they have
+   * now. Else the window around the reader would be worked out from estimates alone, and
+   * where rows are lower than estimated, some of those in view would be taken out.
+   */
+  #measureMounted(virtualizer: ListVirtualizer, heights: RowHeights): void {
+    const order = this.#options.order();
+    // Lays the rows out, so that there is something to resize.
+    virtualizer.getTotalSize();
+    for (const row of this.#list.children) {
+      const index = row.id === "" ? undefined : order.indexOf(row.id);
+      if (index === undefined) continue;
+      const height = heights.measure(row as HTMLElement, () =>
+        virtualizer.options.estimateSize(index),
+      );
+      virtualizer.resizeItem(index, height);
+    }
   }
 
   /** Brings the DOM in line with the window. Safe to call re-entrantly at any time. */
   render(): void {
+    if (this.#holding > 0) {
+      this.#renderOwed = true;
+      return;
+    }
+    this.#renderOwed = false;
     const state = this.#state;
     // Hidden, there is no window to work out, so the rows stay as they are.
     if (!state || !state.ready || this.isHidden) {
@@ -452,13 +504,11 @@ export class RowWindow {
   }
 
   #virtualizerOptions(heights: RowHeights): ListOptions {
-    const { keys } = this.#options.keys();
     const estimate = this.#options.estimatedHeight();
     const opensAtEnd = this.#options.opensAtEnd();
     return {
-      count: keys.length,
-      // A new function each time: virtual-core rebuilds its layout by identity.
-      getItemKey: (index) => keys[index]!,
+      count: this.#options.order().size,
+      getItemKey: indexAsKey,
       estimateSize: () => estimate,
       overscan: OVERSCAN,
       scrollMargin: this.#liveScrollMargin,
@@ -482,9 +532,9 @@ export class RowWindow {
    * virtual-core works the range out again by identity.
    */
   #rangeExtractor(pinnedKeys: ReadonlySet<string>): (range: Range) => number[] {
-    const keys = this.#options.keys();
+    const order = this.#options.order();
     const pinned = [...pinnedKeys]
-      .map((key) => keys.indexOf(key))
+      .map((key) => order.indexOf(key))
       .filter((index) => index !== undefined);
     return (range) =>
       [...new Set([...defaultRangeExtractor(range), ...pinned])].toSorted((a, b) => a - b);
@@ -531,7 +581,12 @@ export class RowWindow {
     if (Math.abs(scrollMargin - virtualizer.options.scrollMargin) > 0.5) {
       virtualizer.setOptions({ ...virtualizer.options, scrollMargin });
     }
-    const items = virtualizer.getVirtualItems();
+    const order = this.#options.order();
+    const items: RenderItem[] = [];
+    for (const { index, start, end, size } of virtualizer.getVirtualItems()) {
+      const key = order.at(index);
+      if (key !== undefined) items.push({ key, index, start, end, size });
+    }
     const mounted = this.#options.delegate.mount(
       items,
       virtualizer.getTotalSize(),

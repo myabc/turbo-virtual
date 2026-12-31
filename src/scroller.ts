@@ -13,6 +13,8 @@ interface Shared {
   /** Where a list has last scrolled to; null once the reader has scrolled. */
   written: number | null;
   seeker: Seeker | null;
+  /** Counts up each time a list begins to seek, or the reader scrolls. */
+  claim: number;
 }
 
 const sharedByTarget = new WeakMap<ScrollTarget, Shared>();
@@ -42,7 +44,8 @@ export class Scroller {
   private constructor(element: HTMLElement | null) {
     this.#element = element;
     let shared = sharedByTarget.get(this.target);
-    if (!shared) sharedByTarget.set(this.target, (shared = { written: null, seeker: null }));
+    if (!shared)
+      sharedByTarget.set(this.target, (shared = { written: null, seeker: null, claim: 0 }));
     this.#shared = shared;
   }
 
@@ -70,12 +73,23 @@ export class Scroller {
   /** Call when the reader has scrolled. */
   noteReaderScroll(): void {
     this.#shared.written = null;
+    this.#shared.claim++;
+  }
+
+  /**
+   * Who last took the scroller: a list that began to seek, or the reader. Whoever noted it
+   * and finds another number later has been overtaken, also when the other has arrived since.
+   */
+  get claim(): number {
+    return this.#shared.claim;
   }
 
   /** Makes `seeker` the only one: two lists going to different places would never arrive. */
   startSeeking(seeker: Seeker): void {
-    if (this.#shared.seeker !== seeker) this.#shared.seeker?.release();
+    if (this.#shared.seeker === seeker) return;
+    this.#shared.seeker?.release();
     this.#shared.seeker = seeker;
+    this.#shared.claim++;
   }
 
   /** Call when `seeker` has given up. */

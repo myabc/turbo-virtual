@@ -11,7 +11,7 @@ export interface RenderedRow {
 /** Measures rows for virtual-core, and says which changes in height move the reader. */
 export class RowHeights {
   /** The height each row had when it was last laid out. */
-  readonly #heights = new WeakMap<Element, number>();
+  #heights = new WeakMap<Element, number>();
   /** The row measured last. */
   #last: Element | null = null;
   /** Whether that row had not been measured before. */
@@ -25,6 +25,19 @@ export class RowHeights {
   /** @param readEdge - Answers how far the top edge is below the top of the list. */
   constructor(readEdge: () => number) {
     this.#readEdge = readEdge;
+  }
+
+  /**
+   * Call when the order of the rows has changed, also at the same count: what was measured
+   * at an index was another row, and a row measured before is new to where it is now.
+   * Not for a page that arrives or content that changes, which leave rows where they are.
+   */
+  reset(): void {
+    this.#heights = new WeakMap();
+    this.#rendered.clear();
+    this.#last = null;
+    this.#isFirst = false;
+    this.#edge = null;
   }
 
   /**

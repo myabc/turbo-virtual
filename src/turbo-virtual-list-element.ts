@@ -288,7 +288,7 @@ export class TurboVirtualListElement extends HTMLElement {
       host: this,
       scroller,
       list,
-      keys: () => this.#pages.keys,
+      order: () => this.#pages.keys,
       estimatedHeight: () => this.#number("estimated-height", 88),
       opensAtEnd: () => this.#opensAtEnd,
       returnsToStart: this.#returnsToStart,
