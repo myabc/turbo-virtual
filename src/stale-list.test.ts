@@ -94,6 +94,7 @@ describe("StaleList", () => {
       if (isLate) {
         find();
         vi.advanceTimersByTime(PATIENCE);
+        // oxlint-disable-next-line vitest/no-conditional-expect -- checks the setup of the late case
         expect(list.isBeingRefreshed).toBe(false);
       }
       report.mockImplementation(() => {
