@@ -338,6 +338,23 @@ test("a refresh that cannot be read leaves nothing behind for the next one", asy
   await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 2");
 });
 
+test("a refresh drops a removed pin and keeps a surviving pin off screen", async ({ page }) => {
+  const fixture = await openList(page);
+  const { row } = fixture;
+  for (const key of ["row-1", "row-2"]) {
+    await row(key).evaluate((element) => element.setAttribute("data-turbo-virtual-pin", ""));
+  }
+  await goTo(page, "row-264", 30);
+  await expect(row("row-1")).toBeAttached();
+  await expect(row("row-2")).toBeAttached();
+
+  await fixture.admin("remove", { id: "row-2" });
+  await refreshRows(page, fixture, { visible: "row-264" });
+  await expect(row("row-2")).not.toBeAttached();
+  await expect(row("row-1")).toHaveAttribute("data-index", "0");
+  await expectPlace(page, "row-264", 30);
+});
+
 test("a new pin does not count as a refresh", async ({ page }) => {
   const { list, row } = await openList(page);
   await goTo(page, "row-264");

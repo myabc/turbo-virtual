@@ -25,6 +25,14 @@ describe("KeyList", () => {
     expect(new KeyList([]).survivor("c", abc)).toBeNull();
   });
 
+  test("distinguishes the first key from a key that was never in the list", () => {
+    const remaining = abc.remove("a");
+    expect(abc.indexOf("a")).toBe(0);
+    expect(remaining.keys).toEqual(["b", "c", "d"]);
+    expect(remaining.survivor("a", abc)).toBe("b");
+    expect(remaining.survivor("x", abc)).toBeNull();
+  });
+
   test.each([
     ["keeps the order", "c a b", ["c", "a", "b"]],
     ["splits on any ASCII whitespace", " \n a\tb\n\fc\r\nd  e ", ["a", "b", "c", "d", "e"]],
