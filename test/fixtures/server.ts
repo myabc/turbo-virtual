@@ -179,7 +179,7 @@ function hostHtml(options: PageOptions, n: 1 | 2): string {
   const announce = options.announce ? " announce-position" : "";
   const recover = options.recover ? ` recover="auto"` : "";
 
-  return `<turbo-virtual-list id="list${suffix}" keys="${escapeHtml(keys.join(" "))}" version="${version}" src="${escapeHtml(`/rows?${query}`)}" page-size="${options.pageSize}" estimate="${estimate}" anchor="${anchor}"${scrollerAttribute ?? ""}${announce}${recover}>
+  return `<turbo-virtual-list id="list${suffix}" keys="${escapeHtml(keys.join(" "))}" version="${version}" src="${escapeHtml(`/rows?${query}`)}" page-size="${options.pageSize}" estimated-height="${estimate}" anchor="${anchor}"${scrollerAttribute ?? ""}${announce}${recover}>
 <p class="summary">${keys.length} items · ${version}</p>
 <${listTag} id="rows${suffix}" role="list" data-turbo-virtual-list>${rowsHtml(list, offset, options)}</${listTag}>
 ${options.tags ? "" : `<template data-turbo-virtual-placeholder><li class="placeholder"></li></template>`}

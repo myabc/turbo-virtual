@@ -63,7 +63,7 @@ The package does not import Turbo. It uses `window.Turbo`, which Turbo sets itse
   keys="card_12 card_7 card_31"
   version="9f2c"
   page-size="32"
-  estimate="88"
+  estimated-height="88"
 >
   <p>3 items</p>
   <ul id="inbox_rows" role="list" data-turbo-virtual-list>
@@ -107,14 +107,14 @@ When something required is missing or malformed, the element says so on the cons
 | `keys`              | required                                  | Ids of all rows, in list order, separated by spaces. See [Keys](#keys).                                                                                                                                                    |
 | `version`           | required                                  | Opaque token that changes when the order or the membership of the list changes.                                                                                                                                            |
 | `page-size`         | `32`                                      | Rows per page. Must be the server's page size.                                                                                                                                                                             |
-| `estimate`          | `88`                                      | Height in px assumed for a row that has not been measured.                                                                                                                                                                 |
+| `estimated-height`  | `88`                                      | Height in px assumed for a row that has not been measured.                                                                                                                                                                 |
 | `anchor`            | `start`                                   | `start` or `end`: the edge where the list opens. A reader at that edge stays there when a refresh adds rows.                                                                                                               |
 | `scroller`          | the element                               | CSS selector of the ancestor that scrolls, or `window` for the page.                                                                                                                                                       |
 | `pin`               | `:focus-within, [data-turbo-virtual-pin]` | CSS selector of rows that stay in the DOM wherever the reader scrolls. It replaces the default, so repeat `:focus-within` to keep the focused row in the DOM, and `[data-turbo-virtual-pin]` for rows with that attribute. |
 | `announce-position` | off                                       | Boolean. Writes the position of rows as ARIA attributes; see [Accessibility, unverified](#accessibility-unverified).                                                                                                       |
 | `recover`           | off                                       | `auto` has the list refresh itself when it is out of date. Off, it only fires `turbo-virtual:stale`. See [When the list is out of date](#when-the-list-is-out-of-date).                                                    |
 
-Changes to `src`, `keys`, `version`, `pin` and `announce-position` take effect at once. `recover` is read when the list goes stale, and again when a refresh that had to wait is made. New `keys` or `version` count as a refresh, also when a script sets them. Set `page-size`, `estimate`, `anchor` and `scroller` in the server's markup; the element does not watch them.
+Changes to `src`, `keys`, `version`, `pin` and `announce-position` take effect at once. `recover` is read when the list goes stale, and again when a refresh that had to wait is made. New `keys` or `version` count as a refresh, also when a script sets them. Set `page-size`, `estimated-height`, `anchor` and `scroller` in the server's markup; the element does not watch them.
 
 ### Keys
 
