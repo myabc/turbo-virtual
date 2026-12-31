@@ -64,6 +64,14 @@
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
+  "peerDependencies": {
+    "@hotwired/turbo": "^8.0.23"
+  },
+  "peerDependenciesMeta": {
+    "@hotwired/turbo": {
+      "optional": true
+    }
+  },
   "devEngines": {
     "runtime": {
       "name": "node",

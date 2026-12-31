@@ -1,10 +1,9 @@
 import type { TurboGlobal } from "@hotwired/turbo";
 
-/** Turbo as a page can have it: `morphElements` came with 8.0.14. */
-export type PageTurbo = Omit<TurboGlobal, "morphElements"> &
-  Partial<Pick<TurboGlobal, "morphElements">>;
-
 /** `window.Turbo`, when the page runs Turbo. */
-export function pageTurbo(): PageTurbo | undefined {
-  return typeof Turbo === "undefined" ? undefined : Turbo;
+export function pageTurbo(): TurboGlobal | undefined {
+  // Without Turbo, it can be null, or an element that has the id or the name "Turbo".
+  const found: Partial<TurboGlobal> | null | undefined =
+    typeof Turbo === "undefined" ? undefined : Turbo;
+  return typeof found?.morphElements === "function" ? Turbo : undefined;
 }

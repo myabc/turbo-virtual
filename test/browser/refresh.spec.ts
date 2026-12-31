@@ -1210,31 +1210,11 @@ test("focus that has moved on to a pinned row is kept in it", async ({ page }) =
   );
 });
 
-test("without a morph, a row with focus inside it waits for its new content", async ({ page }) => {
-  const { admin, refresh, row } = await openList(page);
-  await page.evaluate(() => {
-    // Without it, the row's content is replaced, and what has focus with it.
-    Object.assign(window, { Turbo: { ...window.Turbo, morphElements: undefined } });
-  });
-  const button = row("row-5").locator("button");
-  await button.focus();
-  await button.evaluate((element) => Object.assign(element, { original: true }));
-  await admin("bump", { id: "row-5" });
-  await admin("bump", { id: "row-6" });
-  await refresh();
-  await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 1");
-  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 0");
-  await expect(button).toBeFocused();
-  expect(await button.evaluate((element) => "original" in element)).toBe(true);
-  await row("row-6").focus();
-  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
-});
-
-test("a morph that comes back is used again", async ({ page }) => {
+test("Turbo that comes back is used again", async ({ page }) => {
   const { admin, list, row } = await openList(page);
   const turbo = await page.evaluateHandle(() => {
     const turbo = window.Turbo;
-    Object.assign(window, { Turbo: { ...turbo, morphElements: undefined } });
+    Object.assign(window, { Turbo: undefined });
     return turbo;
   });
   const button = row("row-5").locator("button");
@@ -1252,25 +1232,6 @@ test("a morph that comes back is used again", async ({ page }) => {
   await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
   await expect(button).toBeFocused();
   expect(await button.evaluate((element) => "original" in element)).toBe(true);
-});
-
-test("a morph that is null counts as none, and a draft is kept", async ({ page }) => {
-  const { admin, list, row } = await openList(page);
-  await page.evaluate(() => {
-    Object.assign(window, { Turbo: { ...window.Turbo, morphElements: null } });
-  });
-  const input = row("row-5").locator("input");
-  await input.focus();
-  await page.keyboard.type("draft");
-  await admin("bump", { id: "row-5" });
-  await admin("bump", { id: "row-6" });
-  await list.evaluate((host: TurboVirtualListElement) => host.invalidate());
-  await expect(row("row-6").locator(".t")).toHaveText("cards row-6 rev 1");
-  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 0");
-  await expect(input).toHaveValue("draft");
-  await expect(input).toBeFocused();
-  await row("row-6").focus();
-  await expect(row("row-5").locator(".t")).toHaveText("cards row-5 rev 1");
 });
 
 const lostControls = [
