@@ -70,7 +70,7 @@ export interface RowWindowOptions {
   scroller: Scroller;
   list: HTMLElement;
   keys: () => KeyList;
-  estimate: () => number;
+  estimatedHeight: () => number;
   /** Whether the list opens, and is held, at its end. */
   opensAtEnd: () => boolean;
   /** Whether to open at the start of the list instead of where the scroller is. */
@@ -453,7 +453,7 @@ export class RowWindow {
 
   #virtualizerOptions(heights: RowHeights): ListOptions {
     const { keys } = this.#options.keys();
-    const estimate = this.#options.estimate();
+    const estimate = this.#options.estimatedHeight();
     const opensAtEnd = this.#options.opensAtEnd();
     return {
       count: keys.length,

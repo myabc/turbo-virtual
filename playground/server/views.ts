@@ -211,7 +211,7 @@ export function listHtml(name: ListName, options: ListSettings & { anchor?: "end
     `keys="${escape(list.keys.join(" "))}"`,
     `version="${escape(list.version)}"`,
     `page-size="${PAGE_SIZE}"`,
-    `estimate="${ESTIMATE}"`,
+    `estimated-height="${ESTIMATE}"`,
     options.anchor === "end" && `anchor="end"`,
     options.recover && `recover="auto"`,
     options.announce && "announce-position",

@@ -17,7 +17,7 @@ import { connectTurbo, onTurboIdle, requestRefresh } from "./turbo-adapter.ts";
  * `<turbo-virtual-list>`: windows the rows of a server-rendered list, and keeps the
  * reader's place when Turbo refreshes it by morphing. Only rows near the viewport are in
  * the DOM; the rest are fetched in pages. The attributes `src`, `keys` (the ids of all
- * rows, separated by spaces) and `version` are required; `page-size`, `estimate`, `anchor`,
+ * rows, separated by spaces) and `version` are required; `page-size`, `estimated-height`, `anchor`,
  * `scroller`, `pin`, `announce-position` and `recover` are optional.
  *
  * When a page of rows shows that the list is out of date, it fires `turbo-virtual:stale`,
@@ -289,7 +289,7 @@ export class TurboVirtualListElement extends HTMLElement {
       scroller,
       list,
       keys: () => this.#pages.keys,
-      estimate: () => this.#number("estimate", 88),
+      estimatedHeight: () => this.#number("estimated-height", 88),
       opensAtEnd: () => this.#opensAtEnd,
       returnsToStart: this.#returnsToStart,
       reserve: (total) => renderer.reserve(total),
