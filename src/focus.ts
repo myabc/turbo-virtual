@@ -84,6 +84,7 @@ function isLosingFocus(element: Element): boolean {
   // Not in every browser that the element runs in. Without the option, `visibility: hidden`
   // does not count; older browsers know it by its first name.
   const visibility = { visibilityProperty: true, checkVisibilityCSS: true };
+  // oxlint-disable-next-line typescript/no-unnecessary-boolean-literal-compare -- undefined where the method is missing
   return checkVisibility?.call(element, visibility) === false;
 }
 

@@ -476,7 +476,6 @@ export class TurboVirtualListElement extends HTMLElement {
     if (this.#hasCheckedMargins || this.#hasWarnedOfMargins) return;
     const real = [...rows.values()].filter((row) => !this.#renderer.isPlaceholder(row));
     this.#hasCheckedMargins = real.length >= 2;
-    const px = (length: string) => Number.parseFloat(length) || 0;
     const hasMargin = real.some((row) => {
       if (!this.#hasCheckedMargins && this.#checkedForMargins.has(row)) return false;
       this.#checkedForMargins.add(row);
@@ -562,4 +561,9 @@ export class TurboVirtualListElement extends HTMLElement {
     const value = Number.parseInt(this.getAttribute(attribute) ?? "", 10);
     return value > 0 ? value : fallback;
   }
+}
+
+/** A CSS length in px as a number, 0 when it is not one. */
+function px(length: string): number {
+  return Number.parseFloat(length) || 0;
 }

@@ -47,13 +47,6 @@ class TurboActivity {
   readonly #listeners = new Set<() => void>();
 
   constructor() {
-    // On the way down, before the application can stop an event.
-    // Typed by name, as the DOM's own type takes any string, and so a misspelled event.
-    const on = <Type extends keyof TurboGlobalEventHandlersEventMap>(
-      type: Type,
-      listener: (event: TurboGlobalEventHandlersEventMap[Type]) => void,
-    ): void => document.addEventListener(type, listener, { capture: true });
-
     on("turbo:before-fetch-request", ({ target, detail }) => {
       const signal = signalOf(detail);
       this.#requested(signal, target, detail);
@@ -80,6 +73,7 @@ class TurboActivity {
       this.#answeredFor(isOnRoot ? own : this.#requestFor(target));
       const end = isOnRoot ? this.#visitEnd() : this.#frameEnd(target);
       // Turbo stops without an event when the body breaks off, or rendering it fails.
+      // oxlint-disable-next-line promise/always-return -- nothing waits for this promise
       detail.fetchResponse.responseHTML.then(() => {
         // Turbo leaves anything else to the browser; see `turbo:reload`.
         if (detail.fetchResponse.isHTML) endLater(end);
@@ -320,6 +314,17 @@ const signals = new WeakMap<object, AbortSignal>();
  * another in its place while `turbo:before-fetch-request` is dispatched, so the first is
  * remembered. Turbo gives every request one, though its types leave that open.
  */
+/**
+ * Listens on the way down, before the application can stop an event. Typed by name, as
+ * the DOM's own type takes any string, and so a misspelled event.
+ */
+function on<Type extends keyof TurboGlobalEventHandlersEventMap>(
+  type: Type,
+  listener: (event: TurboGlobalEventHandlersEventMap[Type]) => void,
+): void {
+  document.addEventListener(type, listener, { capture: true });
+}
+
 function signalOf({ fetchOptions }: { fetchOptions: Pick<RequestInit, "signal"> }): AbortSignal {
   const signal = signals.get(fetchOptions) ?? fetchOptions.signal!;
   signals.set(fetchOptions, signal);

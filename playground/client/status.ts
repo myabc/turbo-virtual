@@ -1,4 +1,4 @@
-import type { LoadErrorDetail, StaleDetail, TurboVirtualListElement } from "turbo-virtual";
+import type { TurboVirtualListElement } from "turbo-virtual";
 
 // No import of Turbo, and nothing that waits for it: a page without Turbo has the
 // panel too. The panel only reads.
@@ -27,10 +27,10 @@ export function startStatus(): void {
   }).observe({ type: "resource", buffered: true });
 
   document.addEventListener("turbo-virtual:stale", (event) => {
-    log(events, `stale: ${(event as CustomEvent<StaleDetail>).detail.reason}`);
+    log(events, `stale: ${event.detail.reason}`);
   });
   document.addEventListener("turbo-virtual:error", (event) => {
-    log(events, `error at offset ${(event as CustomEvent<LoadErrorDetail>).detail.offset}`);
+    log(events, `error at offset ${event.detail.offset}`);
   });
   document.addEventListener("turbo:render", (event) => {
     log(events, `render: ${(event as CustomEvent<{ renderMethod: string }>).detail.renderMethod}`);
