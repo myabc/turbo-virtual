@@ -1,0 +1,128 @@
+import { expect, type Page, test } from "@playwright/test";
+import type { TurboVirtualListElement } from "../../src/index.ts";
+import { type Fixture, type ListOptions, openList, place } from "./helpers.ts";
+
+/** Without lookup: what the list knows of its rows, it knows from the pages it has had. */
+const cards: ListOptions = { n: 10_003, pageSize: 20, heightProfile: "uniform" };
+
+const scrollTo = (list: Fixture["list"], index: number) =>
+  list.evaluate((host, top) => {
+    host.scrollTop = top;
+  }, index * 88);
+
+const frames = (page: Page, count = 5) =>
+  page.evaluate(async (count) => {
+    for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame);
+  }, count);
+
+/** A pinned draft in row-9001, and the reader back at row-451. */
+async function openWithDraft(page: Page) {
+  const fixture = await openList(page, cards);
+  const { list, row } = fixture;
+  await scrollTo(list, 9000);
+  const input = row("row-9001").locator("input");
+  await input.fill("unsent draft");
+  await input.evaluate((element: HTMLInputElement) => element.setSelectionRange(2, 6));
+  await row("row-9001").evaluate((element) => element.setAttribute("data-turbo-virtual-pin", ""));
+  await scrollTo(list, 450);
+  await expect(row("row-451").locator(".t")).toBeAttached();
+  await frames(page);
+  return { ...fixture, input };
+}
+
+test("moving a live host keeps its editor", async ({ page }) => {
+  const fixture = await openWithDraft(page);
+  const { admin, list, row, input } = fixture;
+  const draft = await input.elementHandle();
+  const before = await place(page);
+  await admin("bump", { id: "row-452" });
+  await admin("hold");
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+
+  const first = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const top = host.scrollTop;
+    host.parentElement!.append(host);
+    // Where a browser forgets how far an element was scrolled, the page puts it back.
+    host.scrollTop = top;
+    await new Promise(requestAnimationFrame);
+    const editor = document.getElementById("row-9001");
+    const beside = document.getElementById("row-452");
+    return {
+      editor: editor?.getAttribute("data-index") ?? null,
+      beside: beside?.getAttribute("data-index") ?? null,
+      text: beside?.querySelector(".t")?.textContent ?? null,
+    };
+  });
+  // At the first render: the rows that stayed, where they were, as they were.
+  expect(first).toEqual({ editor: "9000", beside: "451", text: "cards row-452 rev 0" });
+  expect(await input.evaluate((element, old) => element === old, draft)).toBe(true);
+  expect(await place(page)).toEqual(before);
+
+  await admin("release");
+  // What stayed is asked for again, and the draft is left as it is.
+  await expect(row("row-452").locator(".t")).toHaveText("cards row-452 rev 1");
+  expect(
+    await input.evaluate(
+      (element: HTMLInputElement, old) =>
+        element === old &&
+        element.value === "unsent draft" &&
+        element.selectionStart === 2 &&
+        element.selectionEnd === 6,
+      draft,
+    ),
+  ).toBe(true);
+  // Far from the reader, and still held by its Pin.
+  await scrollTo(list, 3000);
+  await expect(row("row-3001").locator(".t")).toBeAttached();
+  await expect(input).toHaveValue("unsent draft");
+  await fixture.expectKeysMatchServer();
+  expect(errors).toEqual([]);
+});
+
+test("a host that comes back to another order does not trust where its rows were", async ({
+  page,
+}) => {
+  const fixture = await openWithDraft(page);
+  const { admin, list, row } = fixture;
+  await admin("move", { from: 100, to: 6000 });
+  const next = await admin("state");
+  await list.evaluate(
+    (host: TurboVirtualListElement, [count, version]) => {
+      const parent = host.parentElement!;
+      host.remove();
+      // As a page does that has kept the element and knows the list to have changed.
+      host.setAttribute("count", count);
+      host.setAttribute("version", version);
+      parent.append(host);
+    },
+    [String(next.count), next.version] as const,
+  );
+  await expect(row("row-1").locator(".t")).toBeAttached();
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.version)).toBe(next.version);
+  await scrollTo(list, 450);
+  await expect(row("row-452")).toHaveAttribute("data-index", "450");
+  await fixture.expectKeysMatchServer();
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(false);
+});
+
+test("a copy of the host knows nothing of where the rows of the original were", async ({
+  page,
+}) => {
+  const fixture = await openWithDraft(page);
+  const { list, row } = fixture;
+  const requests: number[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/rows") requests.push(Number(url.searchParams.get("offset")));
+  });
+  await list.evaluate((host) => host.replaceWith(host.cloneNode(true)));
+  // As a snapshot of the page is: the rows are asked for by where the reader is.
+  await expect(row("row-1").locator(".t")).toHaveText("cards row-1 rev 0");
+  await expect(row("row-1")).toHaveAttribute("data-index", "0");
+  expect(requests).toContain(0);
+  await scrollTo(list, 450);
+  await expect(row("row-452")).toHaveAttribute("data-index", "451");
+  await fixture.expectKeysMatchServer();
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(false);
+});

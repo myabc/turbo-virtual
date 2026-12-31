@@ -14,11 +14,21 @@ import type { Place } from "./place.ts";
 import { ReaderPosition, type RevealOptions } from "./reader-position.ts";
 import { Refresh, type RefreshResult } from "./refresh.ts";
 import { parseRow, Renderer } from "./renderer.ts";
+import type { RowLocation } from "./row-order.ts";
 import { RowPages } from "./row-pages.ts";
 import { RowWindow } from "./row-window.ts";
 import { Scroller } from "./scroller.ts";
 import { StaleList } from "./stale-list.ts";
 import { connectTurbo, onTurboIdle, requestRefresh } from "./turbo-adapter.ts";
+
+/** The rows that a run left in its list, and where they were then. */
+interface LeftRows {
+  list: HTMLElement;
+  src: string | null;
+  count: number;
+  version: string;
+  positions: RowLocation[];
+}
 
 /**
  * `<turbo-virtual-list>`: windows the rows of a server-rendered list, and keeps the
@@ -87,6 +97,11 @@ export class TurboVirtualListElement extends HTMLElement {
   #isMorphed = false;
   /** Whether the element itself is writing `count` and `version`, which proposes nothing. */
   #isReflecting = false;
+  /**
+   * Where the rows were that the last run left in the list, for a run that begins with the
+   * same list as it was: this element put back into the document. Never for a copy of it.
+   */
+  #left: LeftRows | null = null;
 
   /**
    * Where pages come from: an {@link HttpPageSource} on `src`, unless set. One that is set
@@ -505,8 +520,9 @@ export class TurboVirtualListElement extends HTMLElement {
 
     if (inline) this.#pages.opened(inline.rows, inline.offset);
     // What a rendered list has kept can be older than the server's rows, and says nothing
-    // of where they are.
-    else this.#pages.restored(kept, []);
+    // of where they are: only this element itself can know that, from its last run.
+    else this.#restore(kept, count, version);
+    this.#left = null;
 
     list.style.boxSizing = "border-box";
     this.#turnOffScrollAnchoring();
@@ -602,11 +618,56 @@ export class TurboVirtualListElement extends HTMLElement {
     const refresh = this.#refresh;
     const position = this.#position;
     const pages = this.#pages;
+    this.#left = this.#leave();
     this.#running = null;
     refresh.stop(reason);
     running.abort();
     position.release();
     pages.reset();
+  }
+
+  /**
+   * Notes where the rows are that stay in the list as the run ends. Nothing of a list that
+   * is known to be out of date: where its rows are is in doubt.
+   */
+  #leave(): LeftRows | null {
+    const pages = this.#pages;
+    if (pages.isStale) return null;
+    const positions: RowLocation[] = [];
+    for (const row of this.#list.children) {
+      if (this.#renderer.isPlaceholder(row) || row.id === "") continue;
+      const index = pages.order.indexOf(row.id);
+      if (index !== undefined) positions.push({ key: row.id, index });
+    }
+    return {
+      list: this.#list,
+      src: this.#src,
+      count: pages.order.size,
+      version: pages.version,
+      positions,
+    };
+  }
+
+  /**
+   * Takes the rows that a rendered list has kept, and where they were when this element
+   * last ran with this very list, `src`, count and version.
+   */
+  #restore(kept: readonly PageRow[], count: number, version: string): void {
+    const left = this.#left;
+    const isSame =
+      left !== null &&
+      left.list === this.#list &&
+      left.src === this.#src &&
+      left.count === count &&
+      left.version === version;
+    const keys = new Set(kept.map(({ key }) => key));
+    const positions = isSame ? left.positions.filter(({ key }) => keys.has(key)) : [];
+    try {
+      this.#pages.restored(kept, positions);
+    } catch {
+      // Rows have been moved or copied in the list meanwhile: where they are is not known.
+      this.#pages.restored(kept, []);
+    }
   }
 
   /** Takes the rows of another `src` out, and puts in those that a morph brought for this one. */
