@@ -360,4 +360,18 @@ describe("RowPages", () => {
     pages.want([0]);
     expect(answer).toHaveBeenCalledTimes(1);
   });
+
+  test("invalidating the first row supersedes only its page", () => {
+    const { pages, answer } = setup();
+    answer.mockReturnValue(new Promise(() => {}));
+    pages.want([0, 2]);
+    const [first, second] = answer.mock.calls.map(([request]) => request);
+
+    pages.invalidate("a");
+    expect(first!.signal.aborted).toBe(true);
+    expect(second!.signal.aborted).toBe(false);
+
+    pages.want([0, 2]);
+    expect(answer.mock.calls.map(([request]) => request.offset)).toEqual([0, 2, 0]);
+  });
 });

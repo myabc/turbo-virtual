@@ -1685,6 +1685,8 @@ for (const [name, [html, error]] of Object.entries(brokenRows)) {
 for (const [name, version] of [
   ["without a version", undefined],
   ["with a number for a version", 1],
+  ["with a boolean for a version", false],
+  ["with an object for a version", { value: "1" }],
 ] as const) {
   test(`a page ${name} has failed`, async ({ page }) => {
     const fixture = await openList(page);
@@ -1699,7 +1701,8 @@ for (const [name, version] of [
           if (!isBroken) return page;
           isBroken = false;
           // As a source written in JavaScript can.
-          return { ...page, version } as unknown as typeof page;
+          const answer = version === undefined ? { rows: page.rows } : { ...page, version };
+          return answer as unknown as typeof page;
         },
       };
     }, version);
@@ -1715,6 +1718,44 @@ for (const [name, version] of [
     expect(await seen(page)).toHaveLength(1);
   });
 }
+
+test("a custom source with a null version can update rows without making the list stale", async ({
+  page,
+}) => {
+  const fixture = await openList(page);
+  await fixture.admin("bump", { id: "row-4" });
+  await watch(page);
+  await fixture.list.evaluate((host: TurboVirtualListElement) => {
+    const original = host.source!;
+    host.source = {
+      async load(request) {
+        return { ...(await original.load(request)), version: null };
+      },
+    };
+  });
+
+  await expect(text(fixture, "row-4")).toHaveText("cards row-4 rev 1");
+  expect(await seen(page)).toEqual([]);
+  expect(await fixture.list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(false);
+});
+
+test("a custom source with a different string version still makes the list stale", async ({
+  page,
+}) => {
+  const fixture = await openList(page);
+  await watch(page);
+  await fixture.list.evaluate((host: TurboVirtualListElement) => {
+    const original = host.source!;
+    host.source = {
+      async load(request) {
+        return { ...(await original.load(request)), version: "" };
+      },
+    };
+  });
+
+  await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
+  expect(await fixture.list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(true);
+});
 
 test("a response from before a refresh is discarded", async ({ page }) => {
   const fixture = await openList(page);
