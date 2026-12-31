@@ -179,6 +179,15 @@ export class Refresh {
     this.#options.reflect();
   }
 
+  /**
+   * Whether a refresh of either kind has begun, and something is still being done for it.
+   * Not one that waits for a row to be let go of, or for `retry()`: that can be for ever.
+   */
+  get isUnderWay(): boolean {
+    if (this.#proposal) return this.#proposal.blocked === null;
+    return this.#before !== null || this.#direct !== null;
+  }
+
   /** Whether the host has begun to change, and nothing has come of it yet. */
   get hasBegun(): boolean {
     return this.#before !== null && this.#direct === null;
@@ -241,6 +250,18 @@ export class Refresh {
   reconsider(): void {
     const proposal = this.#proposal;
     if (proposal?.blocked === "deferred") void this.#advance(proposal);
+  }
+
+  /**
+   * Call for `retry()`: an order that waits because its rows could not be looked up has
+   * them asked for again, as things are now.
+   */
+  retry(): void {
+    const proposal = this.#proposal;
+    if (proposal?.blocked !== "failed") return;
+    proposal.hasFailed = false;
+    proposal.asked.clear();
+    void this.#advance(proposal);
   }
 
   /**
@@ -347,7 +368,12 @@ export class Refresh {
         return;
       }
       Object.assign(previous, host);
-      // Whatever is under way for it goes on; one that waits may have what it lacked.
+      // Whatever is under way for it goes on; one that waits may have what it lacked, and
+      // one whose lookup failed asks again, as it is a refresh anew.
+      if (previous.blocked === "failed") {
+        previous.hasFailed = false;
+        previous.asked.clear();
+      }
       if (previous.blocked) void this.#advance(previous);
       return;
     }
@@ -388,6 +414,7 @@ export class Refresh {
     const call = proposal?.call ?? null;
     const wasPaused = this.#drop();
     if (call) this.#finish(call, "failed");
+    this.#options.staleList.abandoned();
     if ((wasPaused || call) && !signal.aborted) window.render();
   }
 
@@ -533,22 +560,34 @@ export class Refresh {
       // It has to wait: pages and lookups of the order that is left would tell of another
       // version meanwhile. One that is taken over at once gives them up as it does.
       if (proposal.order !== pages.order) pages.pause();
-      if (result.status === "deferred" && proposal.hasFailed && proposal.call) {
-        // The call has an answer to give: it could not find what must not be lost.
-        this.#end(proposal);
-        return;
-      }
       if (result.status === "deferred") {
         proposal.blocked = proposal.hasFailed ? "failed" : "deferred";
-        // What could not be found out leaves the list as it is, and the host says so.
-        if (proposal.hasFailed) reflect();
-        else this.#defer(true);
+        if (!proposal.hasFailed) {
+          this.#defer(true);
+          // Whoever waits for this refresh may wait for ever.
+          this.#options.staleList.abandoned();
+          return;
+        }
+        // What could not be found out leaves the list as it is, and the host says so. The
+        // order is kept, for `retry()` to ask again.
+        const { call } = proposal;
+        proposal.call = null;
+        // The call has an answer to give: it could not find what must not be lost.
+        if (call) this.#finish(call, "failed");
+        if (!this.#isCurrent(proposal)) return;
+        reflect();
+        // Whoever waits for this refresh has nothing to wait for.
+        this.#options.staleList.abandoned();
         return;
       }
       for (const key of result.keys) proposal.asked.add(key);
       const target = { order: proposal.order, version: proposal.version };
       // oxlint-disable-next-line no-await-in-loop -- one batch at a time, each for what the last left open
-      const answer = await pages.locate(result.keys, proposal.abort.signal, { target });
+      const answer = await pages.locate(result.keys, proposal.abort.signal, {
+        target,
+        // Once more before it has failed: what hangs on it is worth a second try.
+        retries: 1,
+      });
       if (!this.#isCurrent(proposal)) return;
       if (answer.status === "located") {
         for (const key of answer.missing) proposal.missing.add(key);
@@ -655,6 +694,9 @@ export class Refresh {
         );
         if (result.reveal === "found") {
           position.resumeReveal();
+        } else if (isSame && position.awaitingKey !== null) {
+          // Nothing was found for it, as nothing has moved: it asks again for itself.
+          position.lookUpAgain();
         } else if (!isSame || position.revealKey === null) {
           // A reveal whose row is gone ends; the reader is where they were, not on the way there.
           position.restore(result.place);
@@ -680,8 +722,9 @@ export class Refresh {
     if (isCommitted) {
       // The rows in view are asked for again, whether or not anything has moved.
       if (!signal.aborted) window.render();
-      // What a call of `refresh()` brought, the host states from now on.
-      if (proposal.call) options.reflect();
+      // The host states what the list has from now on: what a call of `refresh()` brought,
+      // or what a morph had stated before a failure had the host take it back.
+      options.reflect();
       options.onRefreshed({ count: proposal.count, version: proposal.version });
     }
     return isSettled;

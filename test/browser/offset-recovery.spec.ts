@@ -1,0 +1,249 @@
+import { expect, type Page, test } from "@playwright/test";
+import type { RefreshResult, TurboVirtualListElement } from "../../src/index.ts";
+import { expectPlace, type Fixture, goTo, type ListOptions, openList } from "./helpers.ts";
+
+const cards: ListOptions = { n: 10_003, pageSize: 20, heightProfile: "uniform", locate: true };
+
+declare global {
+  interface Window {
+    recoveryEvents: string[];
+    recoveryResults: Array<RefreshResult["status"] | null>;
+  }
+}
+
+const watchEvents = (page: Page) =>
+  page.evaluate(() => {
+    window.recoveryEvents = [];
+    window.recoveryResults = [];
+    for (const name of ["refreshed", "stale", "error", "locate-error"]) {
+      document.addEventListener(`turbo-virtual:${name}`, () => window.recoveryEvents.push(name));
+    }
+  });
+
+const events = (page: Page) => page.evaluate(() => window.recoveryEvents);
+const results = (page: Page) => page.evaluate(() => window.recoveryResults);
+
+const startRefresh = (list: Fixture["list"]) =>
+  list.evaluate((host: TurboVirtualListElement) => {
+    const at = window.recoveryResults.push(null) - 1;
+    void (async () => {
+      window.recoveryResults[at] = (await host.refresh()).status;
+    })();
+  });
+
+const frames = (page: Page, count = 5) =>
+  page.evaluate(async (count) => {
+    for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame);
+  }, count);
+
+const committed = (list: Fixture["list"]) =>
+  list.evaluate((host: TurboVirtualListElement) => ({
+    count: host.count,
+    version: host.version,
+    attributes: [host.getAttribute("count"), host.getAttribute("version")],
+  }));
+
+/** How often the fixture has been asked to look rows up. */
+const lookups = async ({ admin }: Fixture) => (await admin("state")).lookups;
+
+/** The reader at row-300, and with `draft` an unsent draft in row-9000, which has focus. */
+async function open(page: Page, { draft }: { draft: boolean }) {
+  const fixture = await openList(page, cards);
+  const input = fixture.row("row-9000").locator("input");
+  if (draft) {
+    await goTo(page, "row-9000");
+    await input.fill("unsent");
+  }
+  await goTo(page, "row-300", 15);
+  await watchEvents(page);
+  const before = await committed(fixture.list);
+  await fixture.admin("move", { from: 100, to: 6000 });
+  const next = await fixture.admin("state");
+  return { ...fixture, input, before, next, asked: await lookups(fixture) };
+}
+
+test.describe("a lookup for a refresh that fails", () => {
+  test("once: it is made again, and nobody hears of it", async ({ page }) => {
+    const fixture = await open(page, { draft: true });
+    const { admin, list, refresh, input, next, asked } = fixture;
+    await admin("faillookups", { count: 1 });
+    await refresh();
+    await expect.poll(() => committed(list)).toMatchObject({ version: next.version });
+    expect((await lookups(fixture)) - asked).toBe(2);
+    await expect(input).toHaveValue("unsent");
+    await expect(input).toBeFocused();
+    await expectPlace(page, "row-300", 15);
+    expect(await events(page)).toEqual(["refreshed"]);
+  });
+
+  test("twice, with only the reader's place at stake: the order is taken over all the same", async ({
+    page,
+  }) => {
+    const fixture = await open(page, { draft: false });
+    const { admin, list, refresh, row, next, asked } = fixture;
+    // The rows around the reader are not in what the morph brings.
+    await admin("faillookups", { count: 2 });
+    await refresh();
+    await expect
+      .poll(() => committed(list))
+      .toEqual({
+        count: next.count,
+        version: next.version,
+        attributes: [String(next.count), next.version],
+      });
+    expect((await lookups(fixture)) - asked).toBe(2);
+    // Where the reader was by the count of rows: row-300 has moved up by one.
+    await expect(row("row-301")).toHaveAttribute("data-index", "299");
+    await expect(row("row-301").locator(".t")).toBeAttached();
+    expect(await events(page)).toEqual(["locate-error", "refreshed"]);
+    await frames(page);
+    expect((await lookups(fixture)) - asked).toBe(2);
+    await fixture.expectKeysMatchServer();
+  });
+
+  test("twice, with a draft at stake: the list stays, and retry() has the order taken over", async ({
+    page,
+  }) => {
+    const fixture = await open(page, { draft: true });
+    const { admin, list, refresh, input, before, next, asked } = fixture;
+    await admin("faillookups", { count: 2 });
+    await refresh();
+    await expect.poll(() => events(page)).toEqual(["locate-error"]);
+    await frames(page);
+    // The host says again what the list has.
+    expect(await committed(list)).toEqual(before);
+    expect((await lookups(fixture)) - asked).toBe(2);
+    await expect(input).toHaveValue("unsent");
+    await expect(input).toBeFocused();
+    await expectPlace(page, "row-300", 15);
+
+    await list.evaluate((host: TurboVirtualListElement) => {
+      host.retry();
+      // Asked for once, however often it is called for.
+      host.retry();
+    });
+    await expect
+      .poll(() => committed(list))
+      .toEqual({
+        count: next.count,
+        version: next.version,
+        attributes: [String(next.count), next.version],
+      });
+    expect((await lookups(fixture)) - asked).toBe(3);
+    await expect(input).toHaveValue("unsent");
+    await expect(input).toBeFocused();
+    await expectPlace(page, "row-300", 15);
+    expect(await events(page)).toEqual(["locate-error", "refreshed"]);
+    await fixture.expectKeysMatchServer();
+  });
+
+  test("twice, for a call of refresh(): it has failed, and retry() changes the list and not that", async ({
+    page,
+  }) => {
+    const fixture = await open(page, { draft: true });
+    const { admin, list, input, before, next } = fixture;
+    await admin("faillookups", { count: 2 });
+    await startRefresh(list);
+    await expect.poll(() => results(page)).toEqual(["failed"]);
+    expect(await events(page)).toEqual(["locate-error"]);
+    expect(await committed(list)).toEqual(before);
+    await expect(input).toHaveValue("unsent");
+
+    await list.evaluate((host: TurboVirtualListElement) => host.retry());
+    await expect
+      .poll(() => committed(list))
+      .toEqual({
+        count: next.count,
+        version: next.version,
+        attributes: [String(next.count), next.version],
+      });
+    await expect(input).toHaveValue("unsent");
+    await expectPlace(page, "row-300", 15);
+    expect(await results(page)).toEqual(["failed"]);
+    expect(await events(page)).toEqual(["locate-error", "refreshed"]);
+  });
+
+  test("twice, and a later refresh comes before any retry: that one counts", async ({ page }) => {
+    const fixture = await open(page, { draft: true });
+    const { admin, list, refresh, input, next } = fixture;
+    await admin("faillookups", { count: 2 });
+    await refresh();
+    await expect.poll(() => events(page)).toEqual(["locate-error"]);
+    await refresh();
+    await expect.poll(() => committed(list)).toMatchObject({ version: next.version });
+    await expect(input).toHaveValue("unsent");
+    expect(await events(page)).toEqual(["locate-error", "refreshed"]);
+    // Nothing is left to ask again.
+    const asked = await lookups(fixture);
+    await list.evaluate((host: TurboVirtualListElement) => host.retry());
+    await frames(page);
+    expect(await lookups(fixture)).toBe(asked);
+    expect(await events(page)).toEqual(["locate-error", "refreshed"]);
+  });
+});
+
+test.describe("a reveal on a list that refreshes itself", () => {
+  /** A draft far from the reader, and a server that has moved a row since the list opened. */
+  async function openStale(page: Page) {
+    const fixture = await openList(page, { ...cards, recover: true });
+    const { admin, list, row } = fixture;
+    await goTo(page, "row-9000");
+    await row("row-9000").locator("input").fill("unsent");
+    await goTo(page, "row-300", 15);
+    await watchEvents(page);
+    const before = await committed(list);
+    await admin("move", { from: 100, to: 6000 });
+    const next = await admin("state");
+    const isLookup = (url: URL) => url.pathname === "/rows" && url.searchParams.has("locate");
+    return { ...fixture, before, next, isLookup };
+  }
+
+  test("waits for the rows of the new order to be found, also after Turbo is done", async ({
+    page,
+  }) => {
+    const { list, next, isLookup } = await openStale(page);
+    // The lookup of the reveal shows the list to be stale; that of the refresh is held.
+    let asked = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(isLookup, async (route) => {
+      if (++asked === 2) await gate;
+      await route.fallback();
+    });
+    const found = list.evaluate(async (host: TurboVirtualListElement) => {
+      const first = await host.reveal("row-700");
+      return first ? [first.id, first.dataset["index"]] : null;
+    });
+    await expect.poll(() => asked).toBe(2);
+    // Turbo has long rendered, and is idle.
+    await frames(page, 20);
+    expect(await events(page)).toEqual(["stale"]);
+    release();
+    expect(await found).toEqual(["row-700", "698"]);
+    expect(await committed(list)).toMatchObject({ version: next.version });
+    await expectPlace(page, "row-700", 0);
+    expect(await events(page)).toEqual(["stale", "refreshed"]);
+  });
+
+  test("answers null at once when the refresh cannot find a draft's row", async ({ page }) => {
+    const { list, row, before, isLookup } = await openStale(page);
+    // The lookups of the refresh fail, both of them.
+    let asked = 0;
+    await page.route(isLookup, async (route) => {
+      if (++asked === 1) await route.fallback();
+      else await route.fulfill({ status: 500 });
+    });
+    const answer = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const start = performance.now();
+      const found = await host.reveal("row-700");
+      return [found?.id ?? null, performance.now() - start < 5000];
+    });
+    expect(answer).toEqual([null, true]);
+    expect(asked).toBe(3);
+    expect(await committed(list)).toEqual(before);
+    await expect(row("row-9000").locator("input")).toHaveValue("unsent");
+    expect(await events(page)).toEqual(["stale", "locate-error"]);
+  });
+});

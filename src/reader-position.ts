@@ -23,8 +23,12 @@ interface Reveal {
   resolve: (row: HTMLElement | null) => void;
   /** Whether nobody knows yet where the row is: it is being looked up, and nothing is sought. */
   isAwaiting: boolean;
+  /** Whether the lookup has ended without an answer, as it showed the list to be stale. */
+  isLookedUp: boolean;
   /** Aborts the lookup when the reveal ends before it does. */
   lookup: AbortController;
+  /** Looks the row up, for a reveal that began with nobody knowing where it is. */
+  ask?: (signal: AbortSignal) => Promise<RevealLookup>;
 }
 
 /**
@@ -32,7 +36,7 @@ interface Reveal {
  * the list, the lookup has `failed` or could not be made, or its answer is `obsolete`, of
  * an order or a source that has gone since.
  */
-export type RevealLookup = "found" | "missing" | "failed" | "obsolete";
+export type RevealLookup = "found" | "missing" | "failed" | "obsolete" | "stale";
 
 /** What {@link ReaderPosition} needs to know of the list. */
 export interface ReaderPositionOptions {
@@ -233,6 +237,7 @@ export class ReaderPosition {
       focus,
       resolve: () => {},
       isAwaiting: lookup !== undefined,
+      isLookedUp: false,
       lookup: new AbortController(),
     };
     const revealed = new Promise<HTMLElement | null>((resolve) => {
@@ -249,7 +254,10 @@ export class ReaderPosition {
     this.#scroller.startSeeking(this);
     // Taking it has moved nobody: the place that was recorded is as good as it was.
     if (lookup && wasCurrent) this.#lastClaim = this.#scroller.claim;
-    if (lookup) void this.#await(reveal, lookup);
+    if (lookup) {
+      reveal.ask = lookup;
+      void this.#await(reveal, lookup);
+    }
     return revealed;
   }
 
@@ -271,7 +279,23 @@ export class ReaderPosition {
     // Asked of an order or a source that has gone: the one that is there now can tell.
     if (outcome === "obsolete") return this.#await(reveal, lookup);
     if (outcome === "found") this.resumeReveal();
-    else this.release();
+    else if (outcome === "stale") {
+      // The list is out of date: a refresh that is to come can tell where the row is, and
+      // has the reveal go on then. Without one there is nothing to wait for.
+      reveal.isLookedUp = true;
+      this.settleHopeless();
+    } else this.release();
+  }
+
+  /**
+   * Has a reveal look its row up again, whose lookup showed the list to be stale: call
+   * when a refresh has left the order as it is, so that nothing has been found for it.
+   */
+  lookUpAgain(): void {
+    const reveal = this.#reveal;
+    if (!reveal?.isAwaiting || !reveal.isLookedUp || !reveal.ask) return;
+    reveal.isLookedUp = false;
+    void this.#await(reveal, reveal.ask);
   }
 
   /**
@@ -301,7 +325,8 @@ export class ReaderPosition {
   settleHopeless(): void {
     const reveal = this.#reveal;
     // While its row is looked up there is something to wait for, whatever the list holds.
-    if (reveal && !reveal.isAwaiting && this.#options.isHopeless(reveal.key)) this.release();
+    if (!reveal || (reveal.isAwaiting && !reveal.isLookedUp)) return;
+    if (this.#options.isHopeless(reveal.key)) this.release();
   }
 
   /**

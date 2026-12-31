@@ -163,6 +163,7 @@ export class TurboVirtualListElement extends HTMLElement {
     return this.#position.reveal(key, options, async (signal) => {
       const result = await pages.locate([key], signal);
       if (result.status === "located") return result.missing.includes(key) ? "missing" : "found";
+      if (result.status === "inconsistent") return "stale";
       return result.status === "obsolete" ? "obsolete" : "failed";
     });
   }
@@ -185,12 +186,16 @@ export class TurboVirtualListElement extends HTMLElement {
 
   /**
    * Requests pages again that failed to load, each once its rows are near the viewport.
-   * A `turbo-virtual:error` event has told of each failure.
+   * A `turbo-virtual:error` event has told of each failure. A refresh that waits because
+   * rows it must not lose could not be looked up, which `turbo-virtual:locate-error` has
+   * told of, asks for them again.
    */
   retry(): void {
     if (!this.#running) return;
     this.#pages.retry();
-    this.#window.render();
+    // A refresh that could not find its rows asks for them again.
+    this.#refresh.retry();
+    if (this.#running) this.#window.render();
   }
 
   /**
@@ -359,6 +364,7 @@ export class TurboVirtualListElement extends HTMLElement {
     const { signal } = this.#running;
     const staleList = (this.#staleList = new StaleList({
       isStale: () => this.#pages.isStale,
+      isReconciling: () => this.#refresh.isUnderWay,
       // Not by a render, which a hidden list does without.
       onGivenUp: () => this.#position.settleHopeless(),
       // A listener can take the element out, which ends this run.

@@ -522,9 +522,10 @@ for (const mode of ["page", "frame"] as const) {
       ]),
     );
     expect(answer).toBeNull();
-    // It goes on showing rows.
+    // Pages of another order are not shown: where none are held, placeholders stay.
     await showRow(page, 600);
-    await expect(fixture.row("row-600").locator(".t")).toHaveText("cards row-600 rev 0");
+    await expect(page.locator("#rows > .placeholder").first()).toBeAttached();
+    await expect(fixture.row("row-600")).not.toBeAttached();
     expect(await isStale(fixture)).toBe(true);
     expect(await reasons()).toEqual(["version"]);
     expect(requests.filter((path) => path !== "/rows")).toEqual([]);

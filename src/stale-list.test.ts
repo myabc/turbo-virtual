@@ -8,7 +8,7 @@ const PATIENCE = 10_000;
 
 /** A list that is stale, and a Turbo that is busy until told otherwise. */
 function setup({ recovers = true } = {}) {
-  const is = { stale: true, recovering: recovers };
+  const is = { stale: true, recovering: recovers, reconciling: false };
   let tellIdle = () => {};
   const report = vi.fn<(detail: StaleDetail) => boolean>(() => true);
   const onIdle = vi.fn((idle: () => void) => {
@@ -19,6 +19,7 @@ function setup({ recovers = true } = {}) {
   const givenUp: boolean[] = [];
   const list = new StaleList({
     isStale: () => is.stale,
+    isReconciling: () => is.reconciling,
     onGivenUp: () => givenUp.push(list.isBeingRefreshed),
     report,
     recovers: () => is.recovering,
@@ -54,6 +55,65 @@ describe("StaleList", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  describe("when Turbo is idle and the refresh is not yet taken over", () => {
+    test("idle Turbo still has an outstanding lookup", () => {
+      const { list, is, find, idle, start, givenUp, requestRefresh } = setup();
+      start();
+      find();
+      // What Turbo brought waits for rows to be found in it.
+      is.reconciling = true;
+      idle();
+      expect(list.isBeingRefreshed).toBe(true);
+      expect(givenUp).toEqual([]);
+      // It comes to nothing: nobody is to wait any longer, and no refresh is asked for again.
+      is.reconciling = false;
+      list.abandoned();
+      expect(givenUp).toEqual([false]);
+      expect(list.isBeingRefreshed).toBe(false);
+      expect(requestRefresh).toHaveBeenCalledTimes(1);
+      idle();
+      vi.advanceTimersByTime(PATIENCE);
+      expect(givenUp).toEqual([false]);
+    });
+
+    test("a refresh that is taken over after Turbo is idle ends the wait without giving up", () => {
+      const { list, is, find, idle, start, givenUp } = setup();
+      start();
+      find();
+      is.reconciling = true;
+      idle();
+      is.reconciling = false;
+      is.stale = false;
+      list.refreshed();
+      expect(list.isBeingRefreshed).toBe(false);
+      expect(givenUp).toEqual([]);
+    });
+
+    test("a refresh that comes to nothing while Turbo is busy is given up when Turbo is idle", () => {
+      const { list, is, find, idle, start, givenUp } = setup();
+      start();
+      find();
+      is.reconciling = true;
+      is.reconciling = false;
+      list.abandoned();
+      expect(givenUp).toEqual([]);
+      expect(list.isBeingRefreshed).toBe(true);
+      idle();
+      expect(givenUp).toEqual([false]);
+    });
+
+    test("the wait still ends after its time, however long the lookup takes", () => {
+      const { list, is, find, idle, start, givenUp } = setup();
+      start();
+      find();
+      is.reconciling = true;
+      idle();
+      vi.advanceTimersByTime(PATIENCE);
+      expect(givenUp).toEqual([false]);
+      expect(list.isBeingRefreshed).toBe(false);
+    });
   });
 
   describe("when the list is found stale", () => {
@@ -177,8 +237,9 @@ describe("StaleList", () => {
       expect(requestRefresh).toHaveBeenCalledTimes(1);
       expect(list.isBeingRefreshed).toBe(false);
       expect(givenUp).toEqual([false]);
+      // Told once: nothing is waited for any longer.
       vi.advanceTimersByTime(PATIENCE);
-      expect(givenUp).toEqual([false, false]);
+      expect(givenUp).toEqual([false]);
     });
   });
 

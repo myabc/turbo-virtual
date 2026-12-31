@@ -123,12 +123,18 @@ export class RowPages {
    * @param options - With `includeKnown`, rows that are known are asked for too, and
    * the answer then has to agree with where they are. With `target`, the rows are looked
    * up in an order that a refresh proposes: the answer has to be of that order, is learned
-   * into it alone, and stays good whatever the list itself learns meanwhile.
+   * into it alone, and stays good whatever the list itself learns meanwhile. With
+   * `retries`, a lookup that fails is made again that many times before it has failed,
+   * and is told of only then; an answer that contradicts the order is never asked for again.
    */
   async locate(
     keys: Iterable<string>,
     signal?: AbortSignal,
-    options: { includeKnown?: boolean; target?: { order: SparseOrder; version: string } } = {},
+    options: {
+      includeKnown?: boolean;
+      target?: { order: SparseOrder; version: string };
+      retries?: number;
+    } = {},
   ): Promise<LookupResult> {
     const { target } = options;
     // Whoever has paused the list takes it to another order, which answers then.
@@ -151,17 +157,25 @@ export class RowPages {
     // order is its owner's to give up, by the signal.
     const isObsolete = () => given.aborted || (!target && order !== this.#order);
     let answer: unknown;
-    try {
-      // Not for longer than it is waited for: a source need not heed the signal.
-      answer = await Promise.race([locate({ keys: asked, signal: given }), ended(given)]);
-      if (isObsolete()) return { status: "obsolete" };
-      validateLocations(answer, asked);
-    } catch (error) {
-      if (isObsolete()) return { status: "obsolete" };
-      const reason = inconsistencyOf(error);
-      if (reason) return this.#contradicted(reason, "lookup");
-      this.#options.onLocateError?.(asked, error);
-      return { status: "failed", error };
+    for (let tries = options.retries ?? 0; ; tries--) {
+      let isAnswered = false;
+      try {
+        // Not for longer than it is waited for: a source need not heed the signal.
+        // oxlint-disable-next-line no-await-in-loop -- one try after the other
+        answer = await Promise.race([locate({ keys: asked, signal: given }), ended(given)]);
+        if (isObsolete()) return { status: "obsolete" };
+        isAnswered = true;
+        validateLocations(answer, asked);
+        break;
+      } catch (error) {
+        if (isObsolete()) return { status: "obsolete" };
+        const reason = inconsistencyOf(error);
+        if (reason) return this.#contradicted(reason, "lookup");
+        // An answer that is not well formed is no better the next time.
+        if (tries > 0 && !isAnswered) continue;
+        this.#options.onLocateError?.(asked, error);
+        return { status: "failed", error };
+      }
     }
 
     if (answer.version !== version) return this.#contradicted("version", answer.version);
@@ -380,7 +394,8 @@ export class RowPages {
    * its positions in: the one that is held when the version is the same, which `rows` are
    * not yet learned into, or else a new one that knows `rows`. Null when the proposal
    * cannot be: the same version with another count, or with rows elsewhere than they are
-   * known to be. The list is then stale.
+   * known to be. The list is then stale, and the next refresh that brings the like is
+   * taken for a new order.
    *
    * @param offset - Index of the first of `rows`.
    * @throws TypeError when the rows are not well formed among themselves.
@@ -392,16 +407,20 @@ export class RowPages {
     offset: number,
   ): SparseOrder | null {
     const positions = rows.map(({ key }, at) => ({ key, index: offset + at }));
-    if (version !== this.#version) {
+    const proposed = () => {
       const order = new SparseOrder(count);
       order.learn(positions);
       return order;
-    }
+    };
+    if (version !== this.#version) return proposed();
     try {
       if (count !== this.#order.size) throw new OrderConflict("Another count in the same version");
       this.#order.check(positions);
     } catch (error) {
       if (!(error instanceof OrderConflict)) throw error;
+      // A list that is known to be out of date is put right by what a refresh brings, also
+      // under the same version: what is held of it is what was wrong.
+      if (this.#isStale) return proposed();
       this.#reportStale("rows", HOST, version);
       return null;
     }

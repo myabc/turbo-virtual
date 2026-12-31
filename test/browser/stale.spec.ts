@@ -223,7 +223,14 @@ async function freeze(page: Page, path: string, status = 200): Promise<void> {
 /** Scrolls to a row that a page of another version brings, which `reveal` would not answer. */
 async function showStaleRow(page: Page, fixture: Fixture, n: number): Promise<void> {
   await showRow(page, n);
-  await expect(text(fixture, `row-${n}`)).toHaveText(`cards row-${n} rev 0`);
+  // A page of another version is not shown: the list says that it is stale, and the row
+  // comes with the refresh, if one is made.
+  await expect
+    .poll(async () => {
+      const isStale = await fixture.list.evaluate((host: TurboVirtualListElement) => host.stale);
+      return isStale || (await text(fixture, `row-${n}`).count()) > 0;
+    })
+    .toBe(true);
 }
 
 /** Has the list find out that it is stale, without scrolling. */
@@ -306,10 +313,10 @@ for (const mode of ["frame", "page"] as const) {
     const requests = refreshRequests(page);
     await fixture.admin("move", { from: 264, to: 270 });
     expect(await revealLog(page)).toEqual(["stale", "null"]);
-    // The rows are shown all the same, but the next reveal does not trust them either.
-    await expect(text(fixture, "row-265")).toHaveText("cards row-265 rev 0");
+    // Nobody could say where the row is, so the list has not moved; nor does the next reveal.
+    await expect(fixture.row("row-265")).not.toBeAttached();
     expect(await revealLog(page)).toEqual(["null"]);
-    await expect(fixture.row("row-265")).not.toBeFocused();
+    await expect(page.locator("#rows > :focus")).toHaveCount(0);
     expect(requests).toEqual([]);
   });
 }
@@ -1145,9 +1152,9 @@ test("a reveal in a hidden list does not wait for a refresh without end", async 
   await expect(fixture.list).toHaveAttribute("version", version);
   await expect(fixture.list).toBeHidden();
   await hide(page, false);
-  // Rendered by the new order, with the list still where the reveal had taken it.
-  await expect(fixture.row("row-265")).toHaveAttribute("data-index", "270");
-  await expectPlace(page, "row-265", 0);
+  // Rendered by the new order, where the reader was: the reveal never came to move them.
+  await expect(fixture.row("row-1")).toHaveAttribute("data-index", "0");
+  await expect(fixture.row("row-265")).not.toBeAttached();
   await expect(page.locator("#rows > :focus")).toHaveCount(0);
 });
 
@@ -1181,11 +1188,11 @@ test("a reveal in a hidden list that is stale resolves null by default", async (
   const fixture = await openList(page);
   await watch(page);
   await fixture.admin("move", { from: 264, to: 270 });
-  await fixture.admin("hold");
+  await fixture.admin("holdlookups");
   const first = settled(revealLog(page));
-  await expect.poll(async () => (await fixture.admin("state")).held).toBeGreaterThan(0);
+  await expect.poll(async () => (await fixture.admin("state")).heldLookups).toBeGreaterThan(0);
   await hide(page);
-  await fixture.admin("release");
+  await fixture.admin("releaselookups");
   await expect.poll(first).toEqual(["stale", "null"]);
   await expect.poll(settled(revealLog(page))).toEqual(["null"]);
 });
@@ -1304,10 +1311,10 @@ test("a reveal resolves null when the stale event is canceled", async ({ page })
   });
   await admin("move", { from: 264, to: 270 });
   expect(await revealLog(page)).toEqual(["stale", "null"]);
-  // The rows are shown all the same, but the next reveal does not trust them either.
-  await expect(row("row-265").locator(".t")).toHaveText("cards row-265 rev 0");
+  // Nobody could say where the row is, so the list has not moved; nor does the next reveal.
+  await expect(row("row-265")).not.toBeAttached();
   expect(await revealLog(page)).toEqual(["null"]);
-  await expect(row("row-265")).not.toBeFocused();
+  await expect(page.locator("#rows > :focus")).toHaveCount(0);
 });
 
 /** Leaves the first page of rows held, with row-20 deleted, and the list stale by another page. */
@@ -1465,6 +1472,7 @@ for (const { name, key, change } of [
             }
             return server.load(request);
           },
+          locate: (request) => server.locate!(request),
         };
         isRevealing = true;
         const wasStale = host.stale;
@@ -1631,7 +1639,7 @@ test("a failed page reports an error and can be retried", async ({ page }) => {
       {
         type: "turbo-virtual:error",
         offset: 896,
-        error: expect.stringMatching(/offset=896 answered 500$/),
+        error: expect.stringMatching(/offset=896&limit=32 answered 500$/),
       },
     ]);
   const placeholders = page.locator("#rows > .placeholder");
@@ -1647,10 +1655,13 @@ test("a failed page reports an error and can be retried", async ({ page }) => {
 
 /** HTML that a page source can give for row-4 and that is not that row, with the error. */
 const brokenRows: Record<string, [html: string, error: string]> = {
-  "with nothing in it": ["", 'Row "row-4" has no element'],
-  "that is no element": ["text only", 'Row "row-4" has no element'],
+  "with nothing in it": ["", 'Row "row-4" has 0 elements, not one'],
+  "that is no element": [
+    "text only",
+    "Only rows, whitespace and comments may be in a list of rows",
+  ],
   "with another id": [`<li id="other">Other</li>`, 'Row "row-4" has the id "other"'],
-  "without an id": ["<li>Other</li>", 'Row "row-4" has the id ""'],
+  "without an id": ["<li>Other</li>", "Every row needs an id without whitespace"],
 };
 for (const [name, [html, error]] of Object.entries(brokenRows)) {
   test(`a page with a row ${name} has failed`, async ({ page }) => {
@@ -1671,6 +1682,7 @@ for (const [name, [html, error]] of Object.entries(brokenRows)) {
           isBroken = false;
           return page;
         },
+        locate: (request) => original.locate!(request),
       };
     }, html);
     await expect
@@ -1710,7 +1722,10 @@ for (const [name, version] of [
         },
       };
     }, version);
-    const error = "The version of a page has to be a string or null";
+    const error =
+      version === undefined
+        ? "The count of a page has to be a whole number, 0 or more"
+        : "The version of a page has to be a string that is not empty";
     await expect
       .poll(() => seen(page))
       .toEqual([{ type: "turbo-virtual:error", offset: 0, error }]);

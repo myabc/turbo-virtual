@@ -43,6 +43,7 @@ function setup(count = COUNT) {
   const onStale = vi.fn();
   const onChange = vi.fn();
   const onError = vi.fn();
+  const onLocateError = vi.fn();
   const protectedKeys = new Set<string>();
   /** Looks nothing up until a test gives it a `locate`. */
   const source: PageSource = checkedSource(
@@ -58,6 +59,7 @@ function setup(count = COUNT) {
     onChange,
     onStale,
     onError,
+    onLocateError,
   });
   const settled = async () => {
     for (let turn = 0; pages.loading; turn++) {
@@ -82,6 +84,7 @@ function setup(count = COUNT) {
     onStale,
     onChange,
     onError,
+    onLocateError,
     protectedKeys,
     settled,
     arrive,
@@ -751,5 +754,100 @@ describe("RowPages reservation for a refresh", () => {
       count: 100,
       rows: [],
     });
+  });
+});
+
+describe("RowPages.stage for a list that is stale", () => {
+  test("what cannot be under the version that is held makes the list stale, and is not taken", () => {
+    const { pages, onStale } = setup();
+    expect(pages.stage(COUNT - 1, "v7", [], 0)).toBeNull();
+    expect(onStale).toHaveBeenCalledExactlyOnceWith("rows");
+    expect(pages.isStale).toBe(true);
+  });
+
+  test("once stale, the same version with another count is a new order to take over", () => {
+    const { pages, onStale } = setup();
+    pages.stage(COUNT - 1, "v7", [], 0);
+    const order = pages.stage(COUNT - 1, "v7", rows(1, 20), 0);
+    expect(order).not.toBeNull();
+    expect(order).not.toBe(pages.order);
+    expect(order!.size).toBe(COUNT - 1);
+    expect(order!.indexOf("row-20")).toBe(19);
+    expect(onStale).toHaveBeenCalledTimes(1);
+  });
+
+  test("once stale, rows elsewhere than they were known to be are a new order as well", async () => {
+    const { pages, arrive } = setup();
+    await arrive(0, page(0));
+    expect(pages.stage(COUNT, "v7", rows(2, 21), 0)).toBeNull();
+    const order = pages.stage(COUNT, "v7", rows(2, 21), 0);
+    expect(order).not.toBe(pages.order);
+    expect(order!.indexOf("row-2")).toBe(0);
+  });
+});
+
+describe("RowPages.locate that is tried again", () => {
+  const answer = { count: 900, version: "v8", positions: [{ key: "row-5", index: 700 }] };
+  const target = () => ({ order: new SparseOrder(900), version: "v8" });
+
+  test("a lookup that fails once is made again, and nobody is told of the failure", async () => {
+    const { pages, source, onLocateError } = setup();
+    const locate = vi
+      .fn<NonNullable<PageSource["locate"]>>()
+      .mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValueOnce(answer);
+    source.locate = locate;
+    const result = await pages.locate(["row-5"], undefined, { target: target(), retries: 1 });
+    expect(result).toEqual({ status: "located", missing: [] });
+    expect(locate).toHaveBeenCalledTimes(2);
+    expect(onLocateError).not.toHaveBeenCalled();
+  });
+
+  test("a lookup that fails again has failed, and is told of once", async () => {
+    const { pages, source, onLocateError } = setup();
+    const locate = vi.fn<NonNullable<PageSource["locate"]>>().mockRejectedValue(new Error("down"));
+    source.locate = locate;
+    const result = await pages.locate(["row-5"], undefined, { target: target(), retries: 1 });
+    expect(result.status).toBe("failed");
+    expect(locate).toHaveBeenCalledTimes(2);
+    expect(onLocateError).toHaveBeenCalledTimes(1);
+  });
+
+  test("an answer of another order is never asked for again", async () => {
+    const { pages, source, onStale, onLocateError } = setup();
+    const locate = vi
+      .fn<NonNullable<PageSource["locate"]>>()
+      .mockResolvedValue({ ...answer, version: "v9" });
+    source.locate = locate;
+    const result = await pages.locate(["row-5"], undefined, { target: target(), retries: 1 });
+    expect(result.status).toBe("inconsistent");
+    expect(locate).toHaveBeenCalledTimes(1);
+    expect(onStale).toHaveBeenCalledTimes(1);
+    expect(onLocateError).not.toHaveBeenCalled();
+  });
+
+  test("an answer that is not well formed is not asked for again", async () => {
+    const { pages, source, onLocateError } = setup();
+    const locate = vi
+      .fn<NonNullable<PageSource["locate"]>>()
+      .mockResolvedValue({ count: 900, version: "v8", positions: [] });
+    source.locate = locate;
+    const result = await pages.locate(["row-5"], undefined, { target: target(), retries: 1 });
+    expect(result.status).toBe("failed");
+    expect(locate).toHaveBeenCalledTimes(1);
+    expect(onLocateError).toHaveBeenCalledTimes(1);
+  });
+
+  test("a lookup that is given up between its tries is not made again", async () => {
+    const { pages, source } = setup();
+    const abort = new AbortController();
+    const locate = vi.fn<NonNullable<PageSource["locate"]>>(() => {
+      abort.abort();
+      return Promise.reject(new Error("down"));
+    });
+    source.locate = locate;
+    const result = await pages.locate(["row-5"], abort.signal, { target: target(), retries: 1 });
+    expect(result.status).toBe("obsolete");
+    expect(locate).toHaveBeenCalledTimes(1);
   });
 });
