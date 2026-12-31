@@ -37,7 +37,20 @@ jobs:
       - run: pnpm run format:check
       - run: pnpm run typecheck
       - run: pnpm run build
-      - run: pnpm run test:unit
+      # The unit tests, with how much of src/ they reach. In the summary of the
+      # run too; nothing fails on the numbers.
+      - name: Unit tests with coverage
+        shell: bash
+        run: |
+          set -o pipefail
+          pnpm run test:coverage | tee coverage.txt
+          {
+            echo '### Unit test coverage'
+            echo
+            echo '```'
+            sed -n '/^-.*|/,$p' coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # The lockfile names the commit of every action; this fails when a workflow
   # uses one that it does not name.
