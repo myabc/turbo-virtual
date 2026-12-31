@@ -1682,6 +1682,40 @@ for (const [name, [html, error]] of Object.entries(brokenRows)) {
   });
 }
 
+for (const [name, version] of [
+  ["without a version", undefined],
+  ["with a number for a version", 1],
+] as const) {
+  test(`a page ${name} has failed`, async ({ page }) => {
+    const fixture = await openList(page);
+    await watch(page);
+    // Has the rows in view fetched again.
+    await fixture.list.evaluate((host: TurboVirtualListElement, version) => {
+      const original = host.source!;
+      let isBroken = true;
+      host.source = {
+        async load(request) {
+          const page = await original.load(request);
+          if (!isBroken) return page;
+          isBroken = false;
+          // As a source written in JavaScript can.
+          return { ...page, version } as unknown as typeof page;
+        },
+      };
+    }, version);
+    const error = "The version of a page has to be a string or null";
+    await expect
+      .poll(() => seen(page))
+      .toEqual([{ type: "turbo-virtual:error", offset: 0, error }]);
+    expect(await fixture.list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(false);
+
+    await fixture.admin("bump", { id: "row-4" });
+    await fixture.list.evaluate((host: TurboVirtualListElement) => host.retry());
+    await expect(text(fixture, "row-4")).toHaveText("cards row-4 rev 1");
+    expect(await seen(page)).toHaveLength(1);
+  });
+}
+
 test("a response from before a refresh is discarded", async ({ page }) => {
   const fixture = await openList(page);
   const { admin, heldRequests, list, refresh } = fixture;

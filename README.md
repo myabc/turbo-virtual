@@ -230,7 +230,7 @@ const row = await list.reveal("card_31", { align: "center", focus: true });
 - `offset` is the index of the first row wanted, and `limit` is the list's `page-size`. `signal` is aborted when the page is no longer wanted. A rejected promise counts as a failure.
 - `key` is the row's `id`, without whitespace, as in the `keys` attribute.
 - `html` is the whole row element, with its own tag and that `id`. A page with a row that has no element, or another `id`, counts as a failure.
-- `version` is what the list's `version` attribute is for the same server state. A page with another version counts as stale. With `null`, as for a response without the header, only the rows are compared.
+- `version` is what the list's `version` attribute is for the same server state. A page with another version counts as stale. With `null`, as for a response without the header, only the rows are compared. A page whose `version` is missing, or is anything else than a string or `null`, counts as a failure.
 - `rows` are in list order. A page with fewer rows than `limit` counts as stale, unless the list ends there.
 
 A source of your own stays in place when `src` changes: the list opens afresh, and asks the same source for its rows. Have the source read `src` if that says which rows to load, as below.

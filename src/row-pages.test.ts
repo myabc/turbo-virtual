@@ -311,6 +311,13 @@ describe("RowPages", () => {
     expect(list.pages.isHopeless("a", true)).toBe(false);
   });
 
+  test("has no row that is not in the list, whether the first page has failed or not", async () => {
+    const list = setup();
+    expect(list.pages.unavailable("x")).toBe(true);
+    await fail(list);
+    expect(list.pages.unavailable("x")).toBe(true);
+  });
+
   test.each<[when: string, answered: string, isBeingRefreshed: boolean]>([
     // The refresh decides, whatever the list is like.
     ["while a refresh is to come", "1", true],
