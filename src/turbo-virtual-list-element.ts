@@ -393,6 +393,10 @@ export class TurboVirtualListElement extends HTMLElement {
 
   async #loadPage(request: PageRequest): Promise<Page> {
     const page = await this.source!.load(request);
+    // One that is missing would count as another version, and so would every later one.
+    if (page.version !== null && typeof page.version !== "string") {
+      throw new TypeError("The version of a page has to be a string or null");
+    }
     // From here on every row is taken to be one, and to be found by its key.
     for (const { key, html } of page.rows) {
       const row = parseRow(html);

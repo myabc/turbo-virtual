@@ -10,7 +10,10 @@ export interface PageRow {
 export interface Page {
   /** In list order. */
   rows: PageRow[];
-  /** What the list's `version` attribute is for the same rows; null when unknown. */
+  /**
+   * What the list's `version` attribute is for the same rows; null when unknown. A page with
+   * anything but a string or null counts as a failure.
+   */
   version: string | null;
 }
 
