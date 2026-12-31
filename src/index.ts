@@ -5,6 +5,7 @@ import { TurboVirtualListElement } from "./turbo-virtual-list-element.ts";
 export { TurboVirtualListElement };
 export type { LoadErrorDetail, LocateErrorDetail, StaleDetail };
 export { HttpPageSource } from "./http-page-source.ts";
+export type { HttpPageSourceOptions } from "./http-page-source.ts";
 export type { LocateRequest, Locations } from "./locations.ts";
 export type { Page, PageRequest, PageRow, PageSource } from "./page-loader.ts";
 export type { Place } from "./place.ts";

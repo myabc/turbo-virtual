@@ -45,6 +45,7 @@ test("the types cover the element and its page source", async () => {
     .map((name) => name.trim());
   expect(exported.toSorted()).toEqual([
     "HttpPageSource",
+    "HttpPageSourceOptions",
     "LoadErrorDetail",
     "LocateErrorDetail",
     "LocateRequest",

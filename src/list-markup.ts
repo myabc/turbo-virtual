@@ -1,6 +1,7 @@
+import { type LocateRequest, type Locations, validateLocations } from "./locations.ts";
 import type { Page, PageRequest, PageRow } from "./page-loader.ts";
 import { validatePageShape } from "./page-shape.ts";
-import { isRowKey, parseUnsigned } from "./row-order.ts";
+import { isRowKey, parseUnsigned, type RowLocation } from "./row-order.ts";
 
 const HOST = "turbo-virtual-list";
 const LIST = "data-turbo-virtual-list";
@@ -182,6 +183,43 @@ export function readHostOrder(host: HTMLElement): InlineOrder {
     );
   }
   return readOrder(host);
+}
+
+/**
+ * Reads where rows are from the HTML that an endpoint answered a lookup with: a
+ * `turbo-virtual-list` with `count` and `version`, and one
+ * `template[data-turbo-virtual-locate]` of its own with a `data` element for each key,
+ * whose `value` is the key and which has either `data-index` or `data-missing`. Nothing
+ * else in the response tells where a row is, and nothing of it is connected.
+ *
+ * @throws TypeError when it is not such an answer, or not one for all of `request.keys`.
+ */
+export function readLocations(
+  html: string,
+  request: Pick<LocateRequest, "keys" | "hostId">,
+): Locations {
+  const host = selectHost(html, request.hostId);
+  const template = owned(host, LOCATE);
+  onlyMarker(template, LOCATE);
+  if (!(template instanceof HTMLTemplateElement)) {
+    throw new TypeError(`The element with ${LOCATE} has to be a template`);
+  }
+  const positions = elementsOf(template.content).map((entry): RowLocation => {
+    if (entry.localName !== "data") {
+      throw new TypeError("Only data elements may be in the template of a lookup");
+    }
+    const key = attribute(entry, "value");
+    if (!isRowKey(key))
+      throw new TypeError("An entry of a lookup needs the id of its row as value");
+    const isMissing = has(entry, "data-missing");
+    if (isMissing === has(entry, "data-index")) {
+      throw new TypeError(`Row "${key}" has to have either data-index or data-missing`);
+    }
+    return isMissing ? { key, missing: true } : { key, index: readUnsigned(entry, "data-index") };
+  });
+  const locations = { ...readOrder(host), positions };
+  validateLocations(locations, request.keys);
+  return locations;
 }
 
 /**

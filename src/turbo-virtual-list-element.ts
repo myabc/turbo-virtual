@@ -432,9 +432,18 @@ export class TurboVirtualListElement extends HTMLElement {
    * only scrolled.
    */
   #locator(): PageSource["locate"] {
-    const source = this.source;
-    if (typeof source?.locate !== "function") return undefined;
-    return (request) => source.locate!(this.id ? { ...request, hostId: this.id } : request);
+    let source = this.#customSource;
+    if (!source) {
+      // The list's own source asks where the attribute says at the time of each lookup,
+      // and all parts of that lookup there.
+      const locate = this.getAttribute("locate");
+      const src = this.getAttribute("src");
+      if (locate === null || !src) return undefined;
+      source = new HttpPageSource(src, { locate });
+    }
+    const asked = source;
+    if (typeof asked.locate !== "function") return undefined;
+    return (request) => asked.locate!(this.id ? { ...request, hostId: this.id } : request);
   }
 
   /**

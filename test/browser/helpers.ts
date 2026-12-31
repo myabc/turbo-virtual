@@ -42,6 +42,13 @@ export interface ListOptions {
   inline?: number;
   /** The number of one row that is 320 px high, whatever the others are. */
   tall?: number;
+  /**
+   * Whether the lists can look rows up by their ids, which a reveal of a row that the list
+   * has not seen needs. True for a bare `locate`, which asks where the pages come from;
+   * "dedicated" for the fixture's own `/locate`; any other string as the attribute's value.
+   * Default: not at all.
+   */
+  locate?: boolean | string;
 }
 
 export interface Fixture {
@@ -79,6 +86,7 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
     rowHeight,
     inline,
     tall,
+    locate,
   } = options;
   const session = randomUUID();
 
@@ -105,6 +113,7 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
   if (rowHeight) query.set("rh", String(rowHeight));
   if (inline !== undefined) query.set("inline", String(inline));
   if (tall) query.set("tall", String(tall));
+  if (locate !== undefined && locate !== false) query.set("lookup", locate === true ? "" : locate);
   await page.goto(`${base ? "/nested/list" : "/"}?${query}`);
   await page.waitForFunction(
     (turbo) =>

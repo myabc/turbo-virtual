@@ -1,6 +1,8 @@
 // Checked by `pnpm run typecheck`, and never run.
 import { expectTypeOf } from "vitest";
 import type {
+  HttpPageSource,
+  HttpPageSourceOptions,
   LoadErrorDetail,
   LocateErrorDetail,
   LocateRequest,
@@ -75,3 +77,18 @@ document.addEventListener("turbo-virtual:locate-error", (event) => {
   expectTypeOf(event.detail.keys).toEqualTypeOf<readonly string[]>();
   expectTypeOf(event.detail.error).toEqualTypeOf<unknown>();
 });
+
+// Where to look rows up is an option by name: a second URL would be easy to mix up.
+expectTypeOf<ConstructorParameters<typeof HttpPageSource>>().toEqualTypeOf<
+  [src: string | URL, options?: HttpPageSourceOptions]
+>();
+expectTypeOf<HttpPageSourceOptions>().toEqualTypeOf<{ locate?: string | URL | null }>();
+declare function make(...parameters: ConstructorParameters<typeof HttpPageSource>): void;
+// @ts-expect-error A URL in second place is not taken for where to look rows up.
+make("/rows", "/locate");
+// @ts-expect-error Nor is a URL object.
+make("/rows", new URL("https://example.com/locate"));
+make("/rows", { locate: "" });
+expectTypeOf<HttpPageSource["locate"]>().toEqualTypeOf<
+  ((request: LocateRequest) => Promise<Locations>) | undefined
+>();

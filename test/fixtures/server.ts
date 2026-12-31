@@ -34,6 +34,11 @@ interface List {
   holding: boolean;
   held: Array<() => void>;
   failures: number;
+  /** Lookups asked for, answered or not. */
+  lookups: number;
+  holdingLookups: boolean;
+  heldLookups: Array<() => void>;
+  lookupFailures: number;
   /** Height of a banner above the list, in px; 0 for none. */
   banner: number;
 }
@@ -53,6 +58,10 @@ function createList(kind: Kind, count = KINDS[kind].count, prefix = ""): List {
     holding: false,
     held: [],
     failures: 0,
+    lookups: 0,
+    holdingLookups: false,
+    heldLookups: [],
+    lookupFailures: 0,
     banner: 0,
   };
 }
@@ -165,6 +174,11 @@ interface PageOptions extends Shape {
   recover: boolean;
   /** Rows that the page has inline, at the edge where the list opens; null for one page of them. */
   inline: number | null;
+  /**
+   * Whether the lists can look rows up, and where: null for not at all, "" for a bare
+   * `locate`, "dedicated" for the fixture's `/locate`, or else a URL as it is given.
+   */
+  lookup: string | null;
 }
 
 function pageOptions(params: URLSearchParams): PageOptions {
@@ -178,6 +192,7 @@ function pageOptions(params: URLSearchParams): PageOptions {
     announce: params.get("announce") === "1",
     recover: params.get("recover") === "1",
     inline: params.has("inline") ? Number(params.get("inline")) : null,
+    lookup: params.get("lookup"),
     ...shapeOf(params),
   };
 }
@@ -219,8 +234,10 @@ function hostHtml(options: PageOptions, n: 1 | 2): string {
 
   const announce = options.announce ? " announce-position" : "";
   const recover = options.recover ? ` recover="auto"` : "";
+  const where = options.lookup === "dedicated" ? `/locate?${query}` : options.lookup;
+  const locate = where === null ? "" : where === "" ? " locate" : ` locate="${escapeHtml(where)}"`;
 
-  return `<turbo-virtual-list id="list${suffix}" count="${keys.length}" offset="${offset}" version="${version}" src="${escapeHtml(`/rows?${query}`)}" page-size="${options.pageSize}" estimated-height="${estimate}" anchor="${anchor}"${scrollerAttribute ?? ""}${announce}${recover}>
+  return `<turbo-virtual-list id="list${suffix}" count="${keys.length}" offset="${offset}" version="${version}" src="${escapeHtml(`/rows?${query}`)}" page-size="${options.pageSize}" estimated-height="${estimate}" anchor="${anchor}"${scrollerAttribute ?? ""}${announce}${recover}${locate}>
 <p class="summary">${keys.length} items · ${version}</p>
 <${listTag} id="rows${suffix}" role="list" data-turbo-virtual-list>${rowsHtml(list, offset, inline, options)}</${listTag}>
 ${options.tags ? "" : `<template data-turbo-virtual-placeholder><li class="placeholder"></li></template>`}
@@ -241,6 +258,7 @@ function frameHtml(options: PageOptions, n: 1 | 2, content: string): string {
   if (options.announce) query.set("announce", "1");
   if (options.recover) query.set("recover", "1");
   if (options.inline !== null) query.set("inline", String(options.inline));
+  if (options.lookup !== null) query.set("lookup", options.lookup);
   addShape(query, options);
   const refresh = options.mode === "frame" ? ` refresh="morph"` : "";
   // Absolute, as Turbo rewrites `src` after a load: a relative one would look changed to a page
@@ -336,6 +354,9 @@ export interface AdminReply {
   keys: string[];
   /** `/rows` responses built and waiting. */
   held: number;
+  /** Lookups asked for since the list was made, and those built and waiting. */
+  lookups: number;
+  heldLookups: number;
   html?: string;
 }
 
@@ -409,6 +430,16 @@ function admin(params: URLSearchParams): AdminReply {
     case "delay":
       list.delay = number("ms");
       break;
+    case "holdlookups":
+      list.holdingLookups = true;
+      break;
+    case "releaselookups":
+      list.holdingLookups = false;
+      for (const send of list.heldLookups.splice(0)) send();
+      break;
+    case "faillookups":
+      list.lookupFailures = number("count");
+      break;
     case "hold":
       list.holding = true;
       break;
@@ -429,11 +460,58 @@ function admin(params: URLSearchParams): AdminReply {
   }
 
   const keys = keysOf(list);
-  return { count: keys.length, version: versionOf(keys), keys, held: list.held.length, html };
+  return {
+    count: keys.length,
+    version: versionOf(keys),
+    keys,
+    held: list.held.length,
+    lookups: list.lookups,
+    heldLookups: list.heldLookups.length,
+    html,
+  };
+}
+
+/**
+ * Answers where rows are: an entry for each id in `locate`, which has one space between
+ * them. Built now, even when sending is held.
+ */
+function locate(params: URLSearchParams, response: ServerResponse): void {
+  const list = listFor(params.get("s") ?? "default", kindOf(params));
+  const asked = params.getAll("locate");
+  if (asked.length !== 1 || asked[0] === "") {
+    throw new BadRequest("a lookup needs one locate parameter with the ids of rows");
+  }
+  for (const name of ["offset", "limit"]) {
+    if (params.has(name)) throw new BadRequest(`a lookup has no ${name}`);
+  }
+  list.lookups++;
+  let status = 200;
+  let body = "";
+  if (list.lookupFailures > 0) {
+    list.lookupFailures--;
+    status = 500;
+  } else {
+    const keys = keysOf(list, params.get("q") ?? "");
+    const entries = asked[0]!.split(" ").map((key) => {
+      const index = keys.indexOf(key);
+      const where = index < 0 ? "data-missing" : `data-index="${index}"`;
+      return `<data value="${escapeHtml(key)}" ${where}></data>`;
+    });
+    body = `<turbo-virtual-list count="${keys.length}" version="${versionOf(keys)}"><template data-turbo-virtual-locate>
+${entries.join("\n")}
+</template></turbo-virtual-list>`;
+  }
+  const respond = () => {
+    // The client may have aborted while the response waited.
+    if (!response.destroyed) send(response, status, body, "text/html");
+  };
+  if (list.holdingLookups) list.heldLookups.push(respond);
+  else respond();
 }
 
 /** Answers a page of rows, built now even when sending is delayed or held. */
 function rows(params: URLSearchParams, response: ServerResponse): void {
+  if (params.has("locate")) return locate(params, response);
   const list = listFor(params.get("s") ?? "default", kindOf(params));
   const q = params.get("q") ?? "";
   let status = 200;
@@ -552,6 +630,8 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
       return submit(params, response);
     case "/rows":
       return rows(params, response);
+    case "/locate":
+      return locate(params, response);
     case "/admin":
       return send(response, 200, JSON.stringify(admin(params)), "application/json");
     default:
