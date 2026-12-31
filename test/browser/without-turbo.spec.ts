@@ -192,6 +192,127 @@ test("without Turbo, a row with focus on a control inside stays as it is", async
   await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 1");
 });
 
+async function openAdoptedList(
+  page: Page,
+  { turbo, shadow = false }: { turbo: boolean; shadow?: boolean },
+) {
+  const { admin, list } = await openList(page, { turbo });
+  expect(await page.evaluate(() => typeof window.Turbo?.morphElements === "function")).toBe(turbo);
+  await expect(list.locator("#row-1")).toHaveAttribute("data-index", "0");
+  await list.evaluate((host, shadow) => {
+    const root = shadow
+      ? document.body.appendChild(document.createElement("div")).attachShadow({ mode: "open" })
+      : document.body;
+    const frame = root.appendChild(document.createElement("iframe"));
+    host.style.cssText = "display: block; height: 300px; overflow: auto";
+    frame.contentDocument!.body.append(host);
+  }, shadow);
+  const frame = page.frameLocator("iframe");
+  const adopted = frame.locator("#list");
+  const editor = frame.locator("#row-3");
+  return {
+    admin,
+    list: adopted,
+    editor,
+    neighbor: frame.locator("#row-4"),
+    removeEditor: async (moveFocus = false) => {
+      const { keys, version } = await admin("remove", { id: "row-3" });
+      await adopted.evaluate(
+        (host, { keys, version, moveFocus }) => {
+          host.setAttribute("keys", keys);
+          host.setAttribute("version", version);
+          // Leave the frame after focus was recorded but before the queued render.
+          if (moveFocus) {
+            const button = parent.document.body.appendChild(
+              parent.document.createElement("button"),
+            );
+            button.id = "outside";
+            button.focus();
+          }
+        },
+        { keys: keys.join(" "), version, moveFocus },
+      );
+      await expect(editor).not.toBeAttached();
+    },
+  };
+}
+
+test.describe("an adopted list in a shadow tree", () => {
+  test.skip(({ browserName }) => browserName !== "chromium");
+
+  // Chromium's headless shell keeps every page focused.
+  const fullChromium = test.extend({ channel: "chromium" });
+  fullChromium("focus moves to the next row while the window lacks focus", async ({ page }) => {
+    const { removeEditor, editor, neighbor } = await openAdoptedList(page, {
+      turbo: true,
+      shadow: true,
+    });
+    const input = editor.locator("input");
+    await input.focus();
+    await expect(input).toBeFocused();
+    const other = await page.context().newPage();
+    await other.bringToFront();
+    const session = await page.context().newCDPSession(page);
+    await session.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    await expect.poll(() => input.evaluate(() => document.hasFocus())).toBe(false);
+    expect(await input.evaluate((field) => document.activeElement === field)).toBe(true);
+
+    await removeEditor();
+    await expect.poll(() => neighbor.evaluate((row) => document.activeElement === row)).toBe(true);
+  });
+});
+
+for (const turbo of [false, true]) {
+  test.describe(`an adopted list ${turbo ? "with" : "without"} Turbo`, () => {
+    for (const moveFocus of [false, true]) {
+      const where = moveFocus ? "in the parent page" : "on the next row";
+      test(`leaves focus ${where} after removal`, async ({ page }) => {
+        const { removeEditor, editor, neighbor } = await openAdoptedList(page, { turbo });
+        const input = editor.locator("input");
+        await input.focus();
+        await expect(input).toBeFocused();
+        await removeEditor(moveFocus);
+        await expect(moveFocus ? page.locator("#outside") : neighbor).toBeFocused();
+      });
+    }
+
+    for (const field of ["input", "editable row"] as const) {
+      test(`keeps the draft in an ${field}`, async ({ page }) => {
+        const { admin, list, editor, neighbor } = await openAdoptedList(page, { turbo });
+        if (field === "editable row") {
+          await editor.evaluate((row) => row.setAttribute("contenteditable", ""));
+          // Leaving the row must release its update even if the pinned set stays the same.
+          await list.evaluate((host) => host.setAttribute("pin", "#row-3"));
+        }
+        const target = field === "input" ? editor.locator("input") : editor;
+        await target.fill("draft");
+        await expect(target).toBeFocused();
+        // Turbo should still morph the neighbor in place.
+        const sibling = neighbor.locator("input");
+        await sibling.evaluate((input) => Object.assign(input, { original: true }));
+        await admin("bump", { id: "row-3" });
+        await admin("bump", { id: "row-4" });
+        await list.evaluate((element: TurboVirtualListElement) => element.invalidate());
+        await expect(neighbor.locator(".t")).toHaveText("cards row-4 rev 1");
+        expect(await sibling.evaluate((input) => "original" in input)).toBe(turbo);
+        await expect(target).toBeFocused();
+        if (field === "input") {
+          await expect(target).toHaveValue("draft");
+          await expect(editor.locator(".t")).toHaveText("cards row-3 rev 0");
+          // Shift+Tab can put focus on the row while the update is waiting.
+          await editor.focus();
+          await expect(editor).toBeFocused();
+          await list.evaluate((element: TurboVirtualListElement) => element.retry());
+          await expect(target).toHaveValue("draft");
+        } else await expect(editor).toHaveText("draft");
+        await neighbor.focus();
+        await expect(neighbor).toBeFocused();
+        await expect(editor.locator(".t")).toHaveText("cards row-3 rev 1");
+      });
+    }
+  });
+}
+
 /**
  * Has row-900 miss an update, as an input in it has focus. It is pinned with or without
  * focus, as is row-902, so that focus leaving it changes no pinned rows.

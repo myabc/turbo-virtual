@@ -24,24 +24,21 @@ function hasMorph(turbo: PageTurbo | undefined): turbo is TurboGlobal {
 }
 
 /**
- * Whether focus inside a row can hold back its update, so that focus leaving it matters.
- * Without a morph it can: the update replaces the elements in the row. Asked each time, as
- * the page can load Turbo late.
+ * Whether a focused control has to wait for focus to leave before its row can
+ * update. Replacing the children would lose its draft. A morph can preserve
+ * it only in Turbo's own document, where Idiomorph looks for the active field.
+ * Check each time as the page can load Turbo late.
  */
-export function focusHoldsUpdates(): boolean {
-  return !hasMorph(pageTurbo());
+export function focusHoldsUpdates(doc: Document): boolean {
+  return doc !== document || !hasMorph(pageTurbo());
 }
 
-/**
- * Whether `row` may take new content, as of now: not one that the application pinned, nor
- * one whose update would replace what has focus. Focus alone keeps a row mounted, and no
- * more: what a reader enters is kept by the update itself.
- */
+/** Whether the row can take new content without losing a draft or an explicit pin. */
 export function mayUpdate(row: HTMLElement): boolean {
   if (row.hasAttribute(PINNED)) return false;
-  if (!focusHoldsUpdates()) return true;
-  // Its children are replaced: what has focus among them, or what is typed into the row.
-  const active = document.activeElement;
+  if (!focusHoldsUpdates(row.ownerDocument)) return true;
+  // A focused row can still update unless the row itself takes input.
+  const active = row.ownerDocument.activeElement;
   return active === row ? !isField(row) : !row.contains(active);
 }
 
