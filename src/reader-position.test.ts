@@ -22,7 +22,12 @@ function setup() {
     syncOffset: vi.fn(),
     catchUp: vi.fn(),
     cancelScroll: vi.fn(),
+    finishScroll: vi.fn(),
+    render: vi.fn(),
   };
+  const onRevealEnd = vi.fn();
+  /** What the list says of a reveal that cannot come to anything. */
+  const hopes = { isHopeless: false };
   const scroller = {
     target: Object.assign(new EventTarget(), { performance }),
     offset: 0,
@@ -48,11 +53,12 @@ function setup() {
     isLoading: () => true,
     isConfirmed: () => false,
     isUnavailable: () => false,
-    isHopeless: () => false,
+    isHopeless: () => hopes.isHopeless,
     focusRow: vi.fn(),
+    onRevealEnd,
     signal: new AbortController().signal,
   });
-  return { reader, rowWindow, keys, scroller, children };
+  return { reader, rowWindow, keys, scroller, children, onRevealEnd, hopes };
 }
 
 describe("ReaderPosition", () => {
@@ -166,5 +172,172 @@ describe("ReaderPosition", () => {
     reader.afterRender(new Map());
     void reader.reveal("b", {});
     expect(reader.keepsOffsetIn(451)).toBe(false);
+  });
+});
+
+/** A lookup that the test settles, and what it was given. */
+function lookup() {
+  const signals: AbortSignal[] = [];
+  const settle: Array<(outcome: "found" | "missing" | "failed" | "obsolete") => void> = [];
+  const look = vi.fn((signal: AbortSignal) => {
+    signals.push(signal);
+    return new Promise<"found" | "missing" | "failed" | "obsolete">((resolve) =>
+      settle.push(resolve),
+    );
+  });
+  return { look, signals, settle };
+}
+
+/** Lets what follows a settled lookup run. */
+const turn = () => new Promise<void>((resolve) => setTimeout(resolve));
+
+describe("a reveal of a row that the list has not seen", () => {
+  test("unknown target survives intermediate renders", async () => {
+    const { reader, rowWindow, keys, scroller, onRevealEnd } = setup();
+    const { look, settle } = lookup();
+    let settled: HTMLElement | null | undefined;
+    void reader.reveal("z", { align: "center" }, look).then((row) => (settled = row));
+
+    // The intent is there before anything is known of the row, and takes the scroller.
+    expect(look).toHaveBeenCalledOnce();
+    expect(reader.awaitingKey).toBe("z");
+    expect(reader.revealKey).toBe("z");
+    expect(scroller.startSeeking).toHaveBeenCalledWith(reader);
+    expect(reader.isSeeking).toBe(false);
+
+    reader.afterRender(new Map());
+    reader.afterRender(new Map());
+    await turn();
+    expect(settled).toBeUndefined();
+    expect(rowWindow.scrollToIndex).not.toHaveBeenCalled();
+    expect(rowWindow.scrollToPlace).not.toHaveBeenCalled();
+    expect(reader.awaitingKey).toBe("z");
+
+    // Found: from here on it is a reveal like any other.
+    keys.push("z");
+    settle[0]!("found");
+    await turn();
+    expect(reader.awaitingKey).toBeNull();
+    expect(reader.revealKey).toBe("z");
+    expect(reader.isSeeking).toBe(true);
+    expect(rowWindow.render).toHaveBeenCalledOnce();
+    reader.afterRender(new Map());
+    expect(rowWindow.scrollToIndex).toHaveBeenCalledWith(2, "center");
+    expect(settled).toBeUndefined();
+    expect(onRevealEnd).not.toHaveBeenCalled();
+  });
+
+  test("is not given up as hopeless while its row is looked up", async () => {
+    const { reader, hopes } = setup();
+    const { look } = lookup();
+    let settled: HTMLElement | null | undefined;
+    void reader.reveal("z", {}, look).then((row) => (settled = row));
+    // As the list says of every row whose position it does not know.
+    hopes.isHopeless = true;
+    reader.settleHopeless();
+    reader.afterRender(new Map());
+    await turn();
+    expect(settled).toBeUndefined();
+    expect(reader.awaitingKey).toBe("z");
+  });
+
+  for (const outcome of ["missing", "failed"] as const) {
+    test(`resolves null without scrolling when its row is ${outcome}`, async () => {
+      const { reader, rowWindow, scroller, onRevealEnd } = setup();
+      const { look, settle } = lookup();
+      const revealed = reader.reveal("z", {}, look);
+      settle[0]!(outcome);
+      expect(await revealed).toBeNull();
+      expect(reader.awaitingKey).toBeNull();
+      expect(reader.revealKey).toBeNull();
+      expect(rowWindow.scrollToIndex).not.toHaveBeenCalled();
+      expect(rowWindow.render).not.toHaveBeenCalled();
+      expect(scroller.stopSeeking).toHaveBeenCalledWith(reader);
+      expect(onRevealEnd).toHaveBeenCalledOnce();
+    });
+  }
+
+  test("looks again when the answer was of an order or a source that is gone", async () => {
+    const { reader, keys } = setup();
+    const { look, settle } = lookup();
+    void reader.reveal("z", {}, look);
+    settle[0]!("obsolete");
+    await turn();
+    expect(look).toHaveBeenCalledTimes(2);
+    expect(reader.awaitingKey).toBe("z");
+    keys.push("z");
+    settle[1]!("found");
+    await turn();
+    expect(reader.isSeeking).toBe(true);
+  });
+
+  test("a later reveal ends it, and its late answer moves nothing", async () => {
+    const { reader, rowWindow, keys, onRevealEnd } = setup();
+    const { look, settle, signals } = lookup();
+    const first = reader.reveal("z", {}, look);
+    const second = reader.reveal("y", {}, look);
+    expect(await first).toBeNull();
+    expect(signals[0]!.aborted).toBe(true);
+    expect(signals[1]!.aborted).toBe(false);
+    expect(reader.awaitingKey).toBe("y");
+    expect(onRevealEnd).toHaveBeenCalledOnce();
+
+    // A source that did not heed the signal.
+    keys.push("z");
+    settle[0]!("found");
+    await turn();
+    expect(reader.awaitingKey).toBe("y");
+    expect(reader.isSeeking).toBe(false);
+    expect(rowWindow.render).not.toHaveBeenCalled();
+    reader.release();
+    expect(await second).toBeNull();
+  });
+
+  test("a reader who scrolls ends it", async () => {
+    const { reader, scroller } = setup();
+    const { look, signals, settle } = lookup();
+    const revealed = reader.reveal("z", {}, look);
+    reader.onScroll({ moved: true, source: "event" });
+    expect(await revealed).toBeNull();
+    expect(signals[0]!.aborted).toBe(true);
+    expect(scroller.noteReaderScroll).toHaveBeenCalledOnce();
+    settle[0]!("found");
+    await turn();
+    expect(reader.isSeeking).toBe(false);
+  });
+
+  test("another list that takes the scroller ends it", async () => {
+    const { reader } = setup();
+    const { look, signals } = lookup();
+    const revealed = reader.reveal("z", {}, look);
+    // As the scroller does to whoever was seeking.
+    reader.release();
+    expect(await revealed).toBeNull();
+    expect(signals[0]!.aborted).toBe(true);
+    expect(reader.revealKey).toBeNull();
+  });
+
+  test("a row that is known is not looked up", () => {
+    const { reader } = setup();
+    const { look } = lookup();
+    void reader.reveal("b", {});
+    expect(look).not.toHaveBeenCalled();
+    expect(reader.awaitingKey).toBeNull();
+    expect(reader.revealKey).toBe("b");
+    expect(reader.isSeeking).toBe(true);
+  });
+
+  test("the reader's offset in a placeholder is kept while it waits", () => {
+    const { reader, scroller, children } = setup();
+    const { look } = lookup();
+    scroller.offset = 40_000;
+    children.push(rowAt(-12, 88, { index: 451 }));
+    reader.afterRender(new Map());
+    // As the scroller counts whoever takes it.
+    scroller.startSeeking.mockImplementation(() => {
+      scroller.claim++;
+    });
+    void reader.reveal("z", {}, look);
+    expect(reader.keepsOffsetIn(451)).toBe(true);
   });
 });

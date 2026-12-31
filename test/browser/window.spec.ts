@@ -3,12 +3,17 @@ import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-eleme
 import {
   expectPlace,
   mountedKeys,
-  openList,
+  openList as open,
   place,
   rowRequests,
   showRow,
   toEnd,
+  type ListOptions,
 } from "./helpers.ts";
+
+/** Every list here can look rows up: these tests reveal rows that the list has not seen. */
+const openList = (page: Parameters<typeof open>[0], options: ListOptions = {}) =>
+  open(page, { locate: true, ...options });
 
 const placeholders = (page: Page) => page.locator("#rows > .placeholder");
 

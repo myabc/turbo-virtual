@@ -146,12 +146,20 @@ export class TurboVirtualListElement extends HTMLElement {
    * 10 s.
    */
   reveal(key: string, options: RevealOptions = {}): Promise<HTMLElement | null> {
-    if (!this.#running || this.#pages.order.indexOf(key) === undefined) {
-      return Promise.resolve(null);
+    if (!this.#running) return Promise.resolve(null);
+    const pages = this.#pages;
+    if (pages.order.indexOf(key) !== undefined) {
+      const revealed = this.#position.reveal(key, options);
+      this.#window.render();
+      return revealed;
     }
-    const revealed = this.#position.reveal(key, options);
-    this.#window.render();
-    return revealed;
+    // Nobody knows where it is, and a source that only loads pages cannot find out.
+    if (!pages.canLocate) return Promise.resolve(null);
+    return this.#position.reveal(key, options, async (signal) => {
+      const result = await pages.locate([key], signal);
+      if (result.status === "located") return result.missing.includes(key) ? "missing" : "found";
+      return result.status === "obsolete" ? "obsolete" : "failed";
+    });
   }
 
   /**
@@ -380,6 +388,7 @@ export class TurboVirtualListElement extends HTMLElement {
       isConfirmed: (key) => this.#pages.isConfirmed(key),
       isUnavailable: (key) => this.#pages.unavailable(key),
       isHopeless: (key) => this.#pages.isHopeless(key, staleList.isBeingRefreshed),
+      onRevealEnd: () => this.#pages.prune(),
       focusRow: (row) => this.#pins.focus(row),
       signal,
     });
@@ -432,18 +441,30 @@ export class TurboVirtualListElement extends HTMLElement {
    * only scrolled.
    */
   #locator(): PageSource["locate"] {
-    let source = this.#customSource;
-    if (!source) {
-      // The list's own source asks where the attribute says at the time of each lookup,
-      // and all parts of that lookup there.
-      const locate = this.getAttribute("locate");
-      const src = this.getAttribute("src");
-      if (locate === null || !src) return undefined;
-      source = new HttpPageSource(src, { locate });
-    }
-    const asked = source;
-    if (typeof asked.locate !== "function") return undefined;
-    return (request) => asked.locate!(this.id ? { ...request, hostId: this.id } : request);
+    const source = this.source;
+    // Read once, and bound: a getter can answer otherwise by the time it would be called.
+    const locate = source?.locate?.bind(source);
+    if (!locate) return undefined;
+    return (request) => locate(this.id ? { ...request, hostId: this.id } : request);
+  }
+
+  /**
+   * The list's own source for `src`. It looks rows up where the `locate` attribute says
+   * at the time of each lookup, and all parts of that lookup there; without the attribute
+   * it has no `locate` at all, so that whoever wraps it can tell.
+   */
+  #hostSource(src: string): HttpPageSource {
+    const source = new HttpPageSource(src);
+    Object.defineProperty(source, "locate", {
+      configurable: true,
+      enumerable: true,
+      get: (): PageSource["locate"] => {
+        const locate = this.getAttribute("locate");
+        if (locate === null) return undefined;
+        return (request) => new HttpPageSource(src, { locate }).locate!(request);
+      },
+    });
+    return source;
   }
 
   /**
@@ -467,6 +488,9 @@ export class TurboVirtualListElement extends HTMLElement {
   *#protectedKeys(): Iterable<string> {
     const place = this.#position.last;
     if (place) yield place.key;
+    // From the call on: what a lookup learns of it has to last until it is mounted.
+    const revealed = this.#position.revealKey;
+    if (revealed !== null) yield revealed;
     yield* this.#pins.staysMounted;
   }
 
@@ -617,7 +641,7 @@ export class TurboVirtualListElement extends HTMLElement {
       }
     }
     const scroller = Scroller.of(this);
-    return { ...attributes, list, scroller, renderer, inline, kept, src: new HttpPageSource(src) };
+    return { ...attributes, list, scroller, renderer, inline, kept, src: this.#hostSource(src) };
   }
 
   /**

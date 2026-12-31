@@ -5,10 +5,14 @@ import {
   type Fixture,
   goTo,
   type ListOptions,
-  openList,
+  openList as open,
   rowRequests,
   showRow,
 } from "./helpers.ts";
+
+/** Every list here can look rows up: these tests reveal rows that the list has not seen. */
+const openList = (page: Parameters<typeof open>[0], options: ListOptions = {}) =>
+  open(page, { locate: true, ...options });
 
 /** An event of the element, as a listener on the document saw it. */
 interface Seen {

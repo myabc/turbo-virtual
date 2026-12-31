@@ -4,13 +4,18 @@ import {
   expectPlace,
   goTo,
   mountedKeys,
-  openList,
+  openList as open,
   place,
   refreshRows,
   rowRequests,
   serverKeys,
   toEnd,
+  type ListOptions,
 } from "./helpers.ts";
+
+/** Every list here can look rows up: these tests reveal rows that the list has not seen. */
+const openList = (page: Parameters<typeof open>[0], options: ListOptions = {}) =>
+  open(page, { locate: true, ...options });
 
 const pageErrors: Error[] = [];
 const consoleErrors: string[] = [];
@@ -115,6 +120,10 @@ test("a page source of the application's stays when src changes", async ({ page 
         const src = host.getAttribute("src")!;
         loaded.push(src);
         return new HttpPageSource(src).load(request);
+      },
+      // Where the pages come from, as a bare `locate` would ask.
+      locate(request) {
+        return new HttpPageSource(host.getAttribute("src")!, { locate: "" }).locate!(request);
       },
     };
     return { own: host.source, loaded };

@@ -1,6 +1,10 @@
 import { test, expect, type Locator } from "@playwright/test";
 import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
-import { goTo, openList, setDisplay } from "./helpers.ts";
+import { goTo, openList as open, setDisplay, type ListOptions } from "./helpers.ts";
+
+/** Every list here can look rows up: these tests reveal rows that the list has not seen. */
+const openList = (page: Parameters<typeof open>[0], options: ListOptions = {}) =>
+  open(page, { locate: true, ...options });
 
 // The headless shell keeps every page focused, even with focus emulation off.
 test.skip(({ browserName }) => browserName !== "chromium");

@@ -9,7 +9,7 @@ import {
   type ListOptions,
   type Markup,
   mountedKeys,
-  openList,
+  openList as open,
   place,
   refreshRows,
   rowRequests,
@@ -17,6 +17,10 @@ import {
   toEnd,
   wheelAway,
 } from "./helpers.ts";
+
+/** Every list here can look rows up: these tests reveal rows that the list has not seen. */
+const openList = (page: Parameters<typeof open>[0], options: ListOptions = {}) =>
+  open(page, { locate: true, ...options });
 
 declare global {
   interface Window {

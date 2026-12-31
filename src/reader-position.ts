@@ -21,7 +21,18 @@ interface Reveal {
   focus: boolean;
   /** Call once, with null when the row will not be shown. */
   resolve: (row: HTMLElement | null) => void;
+  /** Whether nobody knows yet where the row is: it is being looked up, and nothing is sought. */
+  isAwaiting: boolean;
+  /** Aborts the lookup when the reveal ends before it does. */
+  lookup: AbortController;
 }
+
+/**
+ * What came of looking a row up for a reveal: it is `found` in the order, `missing` from
+ * the list, the lookup has `failed` or could not be made, or its answer is `obsolete`, of
+ * an order or a source that has gone since.
+ */
+export type RevealLookup = "found" | "missing" | "failed" | "obsolete";
 
 /** What {@link ReaderPosition} needs to know of the list. */
 export interface ReaderPositionOptions {
@@ -43,6 +54,8 @@ export interface ReaderPositionOptions {
   isHopeless: (key: string) => boolean;
   /** Focuses a row, for a reveal that asks for it. */
   focusRow: (row: HTMLElement) => void;
+  /** Called when a reveal has ended, however: its row needs its position kept no longer. */
+  onRevealEnd?: () => void;
   /** Ends all listening. */
   signal: AbortSignal;
 }
@@ -118,7 +131,8 @@ export class ReaderPosition {
       last.index === index &&
       !this.#lastAtEdge &&
       this.#pending === null &&
-      this.#reveal === null &&
+      // One that waits to learn where its row is leaves the reader where they are.
+      (this.#reveal === null || this.#reveal.isAwaiting) &&
       this.#lastClaim === this.#scroller.claim &&
       !this.#scroller.isTakenFrom(this)
     );
@@ -129,9 +143,19 @@ export class ReaderPosition {
     return this.#window.isHidden;
   }
 
-  /** Whether a place or reveal is currently being sought. */
+  /** Whether a place or reveal is currently being sought. Not while a reveal only waits to learn where its row is. */
   get isSeeking(): boolean {
     return this.#pending !== null;
+  }
+
+  /** The row of the reveal that is under way, from its call until it is settled. */
+  get revealKey(): string | null {
+    return this.#reveal?.key ?? null;
+  }
+
+  /** The row of a reveal that waits to learn where it is. Nothing is sought for it yet. */
+  get awaitingKey(): string | null {
+    return this.#reveal?.isAwaiting ? this.#reveal.key : null;
   }
 
   /**
@@ -175,8 +199,18 @@ export class ReaderPosition {
     }
   }
 
-  /** Starts revealing a row. Every render from now on brings it closer. */
-  reveal(key: string, options: RevealOptions): Promise<HTMLElement | null> {
+  /**
+   * Starts revealing a row. Every render from now on brings it closer.
+   *
+   * @param lookup - For a row whose position is not known: finds it out. The reveal is
+   * under way at once all the same, so that a later one, the reader, or another list ends
+   * it. Until the row is found nothing is sought, and the reader stays where they are.
+   */
+  reveal(
+    key: string,
+    options: RevealOptions,
+    lookup?: (signal: AbortSignal) => Promise<RevealLookup>,
+  ): Promise<HTMLElement | null> {
     // Or scrolling from before this call would read as the reader taking over.
     this.#window.catchUp();
     // That can render, and the application then take the list out.
@@ -184,16 +218,63 @@ export class ReaderPosition {
     this.release();
     const { align = "start", focus = false } = options;
     // The executor runs at once, so the reveal is under way from here on.
+    const reveal: Reveal = {
+      key,
+      align,
+      focus,
+      resolve: () => {},
+      isAwaiting: lookup !== undefined,
+      lookup: new AbortController(),
+    };
     const revealed = new Promise<HTMLElement | null>((resolve) => {
-      this.#reveal = { key, align, focus, resolve };
+      reveal.resolve = resolve;
     });
+    this.#reveal = reveal;
     // The list may have been adopted by a document with a different time origin.
     const target = this.#scroller.target;
     const view = "ownerDocument" in target ? target.ownerDocument.defaultView : target;
     this.#revealedAt = (view ?? window).performance.now();
-    this.#pending = { key, offset: 0 };
+    if (!lookup) this.#pending = { key, offset: 0 };
+    const wasCurrent = this.#lastClaim === this.#scroller.claim;
+    // Also while it waits: whoever takes the scroller next ends it.
     this.#scroller.startSeeking(this);
+    // Taking it has moved nobody: the place that was recorded is as good as it was.
+    if (lookup && wasCurrent) this.#lastClaim = this.#scroller.claim;
+    if (lookup) void this.#await(reveal, lookup);
     return revealed;
+  }
+
+  /** Looks the row of `reveal` up, and has the reveal go on or end by what comes of it. */
+  async #await(
+    reveal: Reveal,
+    lookup: (signal: AbortSignal) => Promise<RevealLookup>,
+  ): Promise<void> {
+    let outcome: RevealLookup;
+    try {
+      outcome = await lookup(reveal.lookup.signal);
+    } catch (error) {
+      // The lookup tells of failures itself; one that throws is a mistake in it.
+      reportError(error);
+      outcome = "failed";
+    }
+    // Ended meanwhile, by the reader or by something newer: nothing here is its to move.
+    if (this.#reveal !== reveal) return;
+    // Asked of an order or a source that has gone: the one that is there now can tell.
+    if (outcome === "obsolete") return this.#await(reveal, lookup);
+    if (outcome === "found") this.resumeReveal();
+    else this.release();
+  }
+
+  /**
+   * Has a reveal that waited to learn where its row is go on, now that the order knows.
+   * Does nothing for any other.
+   */
+  resumeReveal(): void {
+    const reveal = this.#reveal;
+    if (!reveal?.isAwaiting) return;
+    reveal.isAwaiting = false;
+    this.#pending = { key: reveal.key, offset: 0 };
+    this.#window.render();
   }
 
   /** Stops scrolling to a place: the reader or something newer goes first. */
@@ -209,7 +290,9 @@ export class ReaderPosition {
 
   /** Ends a reveal that nothing can come of any more. Also for a hidden list, which is not rendered. */
   settleHopeless(): void {
-    if (this.#reveal && this.#options.isHopeless(this.#reveal.key)) this.release();
+    const reveal = this.#reveal;
+    // While its row is looked up there is something to wait for, whatever the list holds.
+    if (reveal && !reveal.isAwaiting && this.#options.isHopeless(reveal.key)) this.release();
   }
 
   /** Brings the reader back to a place, over the next renders. Null leaves them be. */
@@ -328,7 +411,7 @@ export class ReaderPosition {
 
   #settleReveal(rows: ReadonlyMap<string, HTMLElement>): void {
     const reveal = this.#reveal;
-    if (!reveal) return;
+    if (!reveal || reveal.isAwaiting) return;
     const { isPlaceholder, isConfirmed } = this.#options;
     const row = rows.get(reveal.key);
     if (row && !isPlaceholder(row) && isConfirmed(reveal.key)) {
@@ -352,6 +435,13 @@ export class ReaderPosition {
 
   /** Ends a reveal that is no longer under way, with null when the row will not be shown. */
   #settle(reveal: Reveal, row: HTMLElement | null): void {
+    // A lookup that is still under way has nobody left to answer.
+    reveal.lookup.abort();
+    try {
+      this.#options.onRevealEnd?.();
+    } catch (error) {
+      reportError(error);
+    }
     try {
       if (row && reveal.focus) this.#options.focusRow(row);
     } catch (error) {

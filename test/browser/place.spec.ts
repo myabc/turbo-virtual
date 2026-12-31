@@ -4,7 +4,7 @@ import {
   expectPlace,
   goTo,
   handFocusBack,
-  openList,
+  openList as open,
   place,
   roundsPlaces,
   serveMarkup,
@@ -12,7 +12,12 @@ import {
   showRow,
   toEnd,
   wheelAway,
+  type ListOptions,
 } from "./helpers.ts";
+
+/** Every list here can look rows up: these tests reveal rows that the list has not seen. */
+const openList = (page: Parameters<typeof open>[0], options: ListOptions = {}) =>
+  open(page, { locate: true, ...options });
 
 type RevealOptions = Parameters<TurboVirtualListElement["reveal"]>[1];
 
@@ -631,6 +636,7 @@ test("scrolling after a reveal that settles before its scroll event is not undon
           }
           return page;
         },
+        locate: (request) => server.locate!(request),
       };
     });
     host.scrollTop = 270 * 88 + 40;
@@ -650,7 +656,7 @@ test("scrolling after a reveal that settles before its scroll event is not undon
       };
       requestAnimationFrame(step);
     });
-    // Mounted above the view, as a placeholder.
+    // Mounted above the view, as a placeholder that nobody knows the row of.
     const revealed = host.reveal("row-269");
     open();
     await revealed;
@@ -796,11 +802,12 @@ test("a row growing above the viewport does not move the reader @pixel-ratio", a
 
 // Rows of the feed are about 45 to 355 px high, and 180 px as placeholders. In all, the rows
 // mounted above the edge differ from that by more than the 60 px from the edge to the next row.
-for (const [than, key] of [
+// Nobody knows the row that the edge is in: the reader stays as far into it as they are, 120 px.
+for (const [than, key, atEdge] of [
   // The 6 rows above are 375 px higher in all, and row-232 is about 135 px lower.
-  ["higher", "row-232"],
+  ["higher", "row-232", "row-233"],
   // The 5 rows above row-235 are about 245 px lower in all, and row-235, at the edge, 85 px higher.
-  ["lower", "row-234"],
+  ["lower", "row-234", "row-235"],
 ] as const) {
   test(`rows that load above, ${than} than the estimate, do not move the reader @pixel-ratio`, async ({
     page,
@@ -816,7 +823,7 @@ for (const [than, key] of [
     await admin("release");
     await expect(row(key)).toBeAttached();
     await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
-    await expectPlace(page, key, -60);
+    await expectPlace(page, atEdge, 120);
   });
 }
 
@@ -865,7 +872,8 @@ test("rows that load during the scroll event keep the reader's place @pixel-rati
   await scroll.evaluate((run) => run());
   await expect(row("row-232")).toBeAttached();
   await expect(page.locator("#rows > .placeholder")).toHaveCount(0);
-  await expectPlace(page, "row-232", -60);
+  // In the row that the edge is in, 120 px of whose placeholder were above it.
+  await expectPlace(page, "row-233", 120);
 });
 
 test("rows that grow in one render, above and at the edge, do not move the reader @pixel-ratio", async ({
