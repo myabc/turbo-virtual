@@ -72,6 +72,11 @@ export interface RefreshOptions {
   followsEnd: () => boolean;
   /** Tells of the page that a refresh could not read. */
   onError: (offset: number, error: unknown) => void;
+  /**
+   * Called as a refresh begins and ends to wait for a row to be let go of, which nothing
+   * tells of by itself: {@link Refresh.reconsider} is to be called when Pins change.
+   */
+  onDeferral: (waits: boolean) => void;
   /** Aborted when the element stops. */
   signal: AbortSignal;
 }
@@ -137,6 +142,9 @@ export class Refresh {
   #isBatchOpen = false;
   /** Whether `refresh()` was called since, so that these changes count for nothing. */
   #ignoresBatch = false;
+  /** Rows invalidated since the refresh that is under way began; `all` for every row. */
+  #invalidated: Set<string> | "all" = new Set();
+  #isDeferred = false;
 
   constructor(options: RefreshOptions) {
     this.#options = options;
@@ -213,6 +221,26 @@ export class Refresh {
     }
     if (!signal.aborted && !isInBatch) window.render();
     return result;
+  }
+
+  /**
+   * Call when the HTML of a row has changed, or of every row without `key`. What a refresh
+   * that is under way has asked for, or was given, shows the row as it was: its place in
+   * the order counts, and its HTML does not.
+   */
+  invalidate(key?: string): void {
+    if (!this.#before && !this.#direct) return;
+    if (key === undefined) this.#invalidated = "all";
+    else if (this.#invalidated !== "all") this.#invalidated.add(key);
+  }
+
+  /**
+   * Call when focus or the Pins have changed, or rows can be looked up now: an order that
+   * waits for a row to be let go of, or found, is tried again as things are.
+   */
+  reconsider(): void {
+    const proposal = this.#proposal;
+    if (proposal?.blocked === "deferred") void this.#advance(proposal);
   }
 
   /**
@@ -376,6 +404,8 @@ export class Refresh {
     this.#before = null;
     this.#staged = null;
     this.#direct = null;
+    this.#invalidated = new Set();
+    this.#defer(false);
     proposal?.abort.abort();
     const wasPaused = pages.isPaused;
     if (wasPaused) pages.resume();
@@ -393,6 +423,13 @@ export class Refresh {
     call.resolve({ status });
     if (call.offset !== null) this.#options.pages.release(call.offset);
     if (status !== "committed") call.abort.abort();
+  }
+
+  /** Notes whether a refresh waits for a row to be let go of, and tells of a change. */
+  #defer(waits: boolean): void {
+    if (this.#isDeferred === waits) return;
+    this.#isDeferred = waits;
+    this.#options.onDeferral(waits);
   }
 
   /** The page that a refresh reads first: where the reader is. */
@@ -484,6 +521,7 @@ export class Refresh {
   async #advance(proposal: Proposal): Promise<void> {
     const { pages, reflect } = this.#options;
     proposal.blocked = null;
+    this.#defer(false);
     while (this.#isCurrent(proposal)) {
       const candidates = this.#candidates();
       const result = this.#preserve(proposal, candidates);
@@ -504,6 +542,7 @@ export class Refresh {
         proposal.blocked = proposal.hasFailed ? "failed" : "deferred";
         // What could not be found out leaves the list as it is, and the host says so.
         if (proposal.hasFailed) reflect();
+        else this.#defer(true);
         return;
       }
       for (const key of result.keys) proposal.asked.add(key);
@@ -594,7 +633,11 @@ export class Refresh {
           const end = (list.getBoundingClientRect().bottom - scroller.top) / scroller.zoom;
           if (end <= 0) endBefore = end;
         }
-        detached = pages.commitOrder(proposal.order, version, rows);
+        // A row that was invalidated meanwhile is as it was then: asked for again.
+        const invalidated = this.#invalidated;
+        const fresh = invalidated === "all" ? [] : rows.filter(({ key }) => !invalidated.has(key));
+        this.#invalidated = new Set();
+        detached = pages.commitOrder(proposal.order, version, fresh);
         if (proposal.list) options.adopt(proposal.list);
         this.#proposal = null;
         this.#before = null;
@@ -664,6 +707,11 @@ export class Refresh {
     if (now && now.record.element !== focus?.record.element) {
       focus = now;
       focusNeighbors = this.#around(now.key);
+      if (this.#before) Object.assign(this.#before, { focus, focusNeighbors });
+    } else if (!now && focus && !position.isHidden && focus.record.element.isConnected) {
+      // Left by the reader, with the row still there to have it: nothing is brought back.
+      focus = null;
+      focusNeighbors = [];
       if (this.#before) Object.assign(this.#before, { focus, focusNeighbors });
     }
     const index = focus ? this.#options.pages.order.indexOf(focus.key) : undefined;

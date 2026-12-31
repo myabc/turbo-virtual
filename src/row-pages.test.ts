@@ -430,6 +430,58 @@ describe("RowPages invalidation", () => {
     expect(pages.get("row-441")).toBeUndefined();
   });
 
+  test("invalidating an unknown key filters only earlier responses", async () => {
+    const { pages, arrive, pending, requests, offsets, settled, onStale, onError } = setup();
+    await arrive(0, new Error("down"));
+    // Both pages in view, all of their rows.
+    pages.want(Array.from({ length: 40 }, (_, at) => 20 + at));
+    pages.invalidate("row-24");
+    expect(requests.slice(1).map((request) => request.signal.aborted)).toEqual([false, false]);
+    expect(offsets()).toEqual([0, 20, 40]);
+    for (const { offset, resolve } of pending.splice(0)) resolve(page(offset));
+    await settled();
+    // Where it is is learned; what it said then is not taken.
+    expect(pages.order.indexOf("row-24")).toBe(23);
+    expect(pages.get("row-24")).toBeUndefined();
+    expect(pages.get("row-23")).toBeDefined();
+    expect(pages.get("row-41")).toBeDefined();
+    // The gap is asked for, and the next page brings it fresh.
+    pages.want(Array.from({ length: 40 }, (_, at) => 20 + at));
+    expect(offsets()).toEqual([0, 20, 40, 20]);
+    pending.splice(0)[0]!.resolve(page(20));
+    await settled();
+    expect(pages.get("row-24")).toBeDefined();
+    // The page that failed stays failed.
+    pages.want([0]);
+    expect(offsets()).toEqual([0, 20, 40, 20]);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onStale).not.toHaveBeenCalled();
+  });
+
+  test("unrelated invalidations cannot starve cold pages", async () => {
+    const { pages, pending, requests, offsets, settled } = setup();
+    pages.want([440, 460]);
+    for (let n = 0; n < 50; n++) {
+      pages.invalidate(`other-${n}`);
+      pages.want([440, 460]);
+    }
+    expect(offsets()).toEqual([440, 460]);
+    expect(requests.map((request) => request.signal.aborted)).toEqual([false, false]);
+    pending.shift()!.resolve(page(440));
+    await Promise.resolve();
+    await Promise.resolve();
+    pages.invalidate("other-again");
+    pages.invalidate("row-461");
+    pending.shift()!.resolve(page(460));
+    await settled();
+    expect(pages.get("row-441")).toBeDefined();
+    expect(pages.get("row-462")).toBeDefined();
+    // Only the row that was named is still to come.
+    expect(pages.get("row-461")).toBeUndefined();
+    expect(pages.order.indexOf("row-461")).toBe(460);
+    expect(offsets()).toEqual([440, 460]);
+  });
+
   test("a row that nobody knows gives up no request", () => {
     const { pages, requests } = setup();
     pages.want([440, 460]);

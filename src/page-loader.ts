@@ -81,17 +81,27 @@ export interface PageLoaderOptions {
   source: PageSource;
   /** Rows per page. */
   pageSize: number;
-  /** Receives each page that is still current when it arrives. */
-  onPage(offset: number, page: Page): void;
+  /**
+   * Receives each page that is still current when it arrives, and the keys that were
+   * {@link PageLoader.exclude}d while it was on its way.
+   */
+  onPage(offset: number, page: Page, excluded: ReadonlySet<string>): void;
   /** Receives the failure of a request that is still current. */
   onError(offset: number, error: unknown): void;
+}
+
+/** A request that is under way. */
+interface InFlight {
+  controller: AbortController;
+  /** Rows whose HTML has changed since it was made. */
+  excluded: Set<string>;
 }
 
 /** Fetches pages of rows and never delivers a response to a request it has given up. */
 export class PageLoader {
   readonly #options: PageLoaderOptions;
-  // A request is current only while its controller is the one held for its offset.
-  readonly #inFlight = new Map<number, AbortController>();
+  // A request is current only while it is the one held for its offset.
+  readonly #inFlight = new Map<number, InFlight>();
   readonly #failed = new Set<number>();
   #resets = 0;
 
@@ -139,7 +149,7 @@ export class PageLoader {
    */
   detachAll(): AbortController[] {
     this.#resets++;
-    const previous = [...this.#inFlight.values()];
+    const previous = [...this.#inFlight.values()].map(({ controller }) => controller);
     this.#inFlight.clear();
     this.#failed.clear();
     return previous;
@@ -156,9 +166,18 @@ export class PageLoader {
    * has failed stays failed until {@link PageLoader.retry}.
    */
   supersede(offset: number): void {
-    const controller = this.#inFlight.get(offset);
+    const request = this.#inFlight.get(offset);
     this.#inFlight.delete(offset);
-    controller?.abort();
+    request?.controller.abort();
+  }
+
+  /**
+   * Notes that the HTML of the row `key` has changed, for the requests that are in flight
+   * now: whichever of them brings the row brings it as it was. None is given up for it,
+   * as nobody knows which one that is, if any. A request made afterwards is not told.
+   */
+  exclude(key: string): void {
+    for (const { excluded } of this.#inFlight.values()) excluded.add(key);
   }
 
   /** Whether the last request for `offset` failed and has not been forgotten. */
@@ -169,19 +188,20 @@ export class PageLoader {
   async #load(offset: number): Promise<void> {
     const { source, pageSize } = this.#options;
     const controller = new AbortController();
-    this.#inFlight.set(offset, controller);
+    const request: InFlight = { controller, excluded: new Set() };
+    this.#inFlight.set(offset, request);
     let page: Page;
     try {
       page = await source.load({ offset, limit: pageSize, signal: controller.signal });
     } catch (error) {
-      if (this.#inFlight.get(offset) !== controller) return;
+      if (this.#inFlight.get(offset) !== request) return;
       this.#inFlight.delete(offset);
       this.#failed.add(offset);
       this.#options.onError(offset, error);
       return;
     }
-    if (this.#inFlight.get(offset) !== controller) return;
+    if (this.#inFlight.get(offset) !== request) return;
     this.#inFlight.delete(offset);
-    this.#options.onPage(offset, page);
+    this.#options.onPage(offset, page, request.excluded);
   }
 }

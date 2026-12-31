@@ -80,7 +80,7 @@ describe("PageLoader", () => {
     const delivered = page("a");
     request(0).resolve(delivered);
     await settled();
-    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, delivered);
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, delivered, new Set());
     expect(loader.pending).toBe(0);
   });
 
@@ -121,7 +121,7 @@ describe("PageLoader", () => {
     request(2).resolve(current);
     await settled();
     expect(onError).not.toHaveBeenCalled();
-    expect(onPage).toHaveBeenCalledExactlyOnceWith(32, current);
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(32, current, new Set());
   });
 
   test("a reset() in an abort listener ends the old round of cancellations", () => {
@@ -156,7 +156,7 @@ describe("PageLoader", () => {
     const current = page("retried");
     request(2).resolve(current);
     await settled();
-    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current);
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current, new Set());
     expect(onError).toHaveBeenCalledExactlyOnceWith(0, error);
   });
 
@@ -182,7 +182,7 @@ describe("PageLoader", () => {
     request(2).resolve(page("stale"));
     request(3).resolve(current);
     await settled();
-    expect(onPage).toHaveBeenCalledExactlyOnceWith(32, current);
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(32, current, new Set());
     expect(loader.pending).toBe(0);
   });
 
@@ -199,7 +199,7 @@ describe("PageLoader", () => {
     const current = page("new");
     request(1).resolve(current);
     await settled();
-    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current);
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current, new Set());
   });
 
   test("a superseded request is discarded and requested again", async () => {
@@ -216,7 +216,7 @@ describe("PageLoader", () => {
     const current = page("new");
     request(1).resolve(current);
     await settled();
-    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current);
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current, new Set());
 
     loader.want([32]);
     loader.supersede(32);
@@ -239,7 +239,7 @@ describe("PageLoader", () => {
     const current = page("new");
     request(1).resolve(current);
     await settled();
-    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current);
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current, new Set());
   });
 
   test("an old response settling after its replacement is discarded", async () => {
@@ -252,7 +252,7 @@ describe("PageLoader", () => {
     await settled();
     request(0).resolve(page("old"));
     await settled();
-    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current);
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(0, current, new Set());
     expect(onError).not.toHaveBeenCalled();
     expect(loader.pending).toBe(0);
   });
@@ -347,5 +347,36 @@ describe("PageLoader.detachAll", () => {
     expect(source.calls).toBe(1);
     // The offsets were stated before the loader was emptied, and are wanted no longer.
     expect(requests.map((r) => r.offset)).toEqual([0]);
+  });
+});
+
+describe("PageLoader.exclude", () => {
+  test("tells of the keys excluded while a request was in flight, with its page", async () => {
+    const { loader, request, onPage } = setup();
+    loader.want([0, 32]);
+    loader.exclude("b");
+    request(0).resolve(page("a"));
+    await settled();
+    loader.exclude("c");
+    request(1).resolve({ ...page("d"), offset: 32 });
+    await settled();
+    expect(request(0).signal.aborted).toBe(false);
+    expect(onPage.mock.calls.map(([offset, , excluded]) => [offset, [...excluded]])).toEqual([
+      [0, ["b"]],
+      [32, ["b", "c"]],
+    ]);
+  });
+
+  test("says nothing of them to a request that is made afterwards, also for the same offset", async () => {
+    const { loader, request, onPage } = setup();
+    loader.want([0]);
+    loader.exclude("a");
+    loader.supersede(0);
+    loader.want([0]);
+    request(0).resolve(page("a"));
+    request(1).resolve(page("a"));
+    await settled();
+    expect(onPage).toHaveBeenCalledTimes(1);
+    expect([...onPage.mock.calls[0]![2]]).toEqual([]);
   });
 });

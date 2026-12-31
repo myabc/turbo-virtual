@@ -48,6 +48,7 @@ export class TurboVirtualListElement extends HTMLElement {
     "pin",
     "announce-position",
     "recover",
+    "locate",
   ];
 
   #customSource: PageSource | null = null;
@@ -204,6 +205,8 @@ export class TurboVirtualListElement extends HTMLElement {
     if (!this.#running) return;
     if (key === undefined) this.#pages.invalidateAll();
     else this.#pages.invalidate(key);
+    // What a refresh that is under way brings of it is from before.
+    this.#refresh.invalidate(key);
     this.#window.render();
   }
 
@@ -226,6 +229,9 @@ export class TurboVirtualListElement extends HTMLElement {
       if (this.#running) this.#staleList.recoverChanged();
     } else if (name === "count" || name === "version") {
       if (!this.#isReflecting) this.#refreshStarting();
+    } else if (name === "locate") {
+      // Read at each lookup. An order that waited for rows to be found can go on now.
+      if (this.#running) this.#refresh.reconsider();
     } else this.#queueUpdate();
   }
 
@@ -342,7 +348,11 @@ export class TurboVirtualListElement extends HTMLElement {
       isHidden: () => this.#window.isHidden,
       isPlaceholder: (row) => renderer.isPlaceholder(row),
       isUnavailable: (key) => this.#pages.unavailable(key),
-      onChange: () => this.#window.render(),
+      onChange: () => {
+        this.#window.render();
+        // A row that is let go of can be what a new order waited for.
+        if (this.#running) this.#refresh.reconsider();
+      },
     });
     this.#httpSource = src;
     this.#running = new AbortController();
@@ -443,6 +453,9 @@ export class TurboVirtualListElement extends HTMLElement {
       focusRow: (row) => this.#pins.focus(row),
       signal,
     });
+    const pinWatch = new MutationObserver(() => {
+      if (!signal.aborted) this.#refresh.reconsider();
+    });
     this.#refresh = new Refresh({
       window: this.#window,
       pages: this.#pages,
@@ -460,8 +473,17 @@ export class TurboVirtualListElement extends HTMLElement {
       onRefreshed: (detail) => reportRefreshed(this, detail),
       followsEnd: () => this.#opensAtEnd && this.#position.isAtEdge,
       onError: (offset, error) => reportLoadError(this, { offset, error }),
+      onDeferral: (waits) => {
+        if (waits) pinWatch.observe(list, { attributes: true, subtree: true });
+        else pinWatch.disconnect();
+      },
       signal,
     });
+    // Focus that moves tells of itself; a Pin that is set or taken off does not.
+    const reconsider = () => queueMicrotask(() => this.#running && this.#refresh.reconsider());
+    list.addEventListener("focusin", reconsider, { signal });
+    list.addEventListener("focusout", reconsider, { signal });
+    signal.addEventListener("abort", () => pinWatch.disconnect());
     const disconnectTurbo = connectTurbo(this, list, {
       refreshStarting: () => {
         this.#isMorphed = true;

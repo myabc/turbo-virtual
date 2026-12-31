@@ -78,8 +78,8 @@ export class RowPages {
     this.#loader = new PageLoader({
       source,
       pageSize,
-      onPage: (_offset, page) => {
-        this.commitPage(page);
+      onPage: (_offset, page, excluded) => {
+        this.commitPage(page, excluded);
         // Last, so that nobody acts on the rows before it is known whether they fit.
         options.onChange();
       },
@@ -301,7 +301,7 @@ export class RowPages {
    * HTML, all or none. One that does not fit teaches nothing, is not shown, and makes the
    * list stale.
    */
-  commitPage(page: Page): void {
+  commitPage(page: Page, excluded?: ReadonlySet<string>): void {
     const reason = this.#mismatch(page);
     if (reason) {
       this.#refused.add(page.offset);
@@ -309,7 +309,10 @@ export class RowPages {
       return;
     }
     this.#order.learn(positionsOf(page));
-    for (const { key, html } of page.rows) this.#cache.set(key, html);
+    for (const { key, html } of page.rows) {
+      // Invalidated since the page was asked for: it is as the row was, and is asked for again.
+      if (!excluded?.has(key)) this.#cache.set(key, html);
+    }
     this.prune();
     this.#noteFit(page.offset);
   }
@@ -511,12 +514,14 @@ export class RowPages {
 
   /**
    * Forgets the HTML of a row, and gives up a request that may bring it as it was. Where
-   * the row is stays known; of a row nobody knows, no request is given up.
+   * the row is stays known. Of a row nobody knows, no request is given up: whichever of
+   * those under way brings it has its other rows taken, and this one asked for again.
    */
   invalidate(key: string): void {
     this.#cache.drop(key);
     const index = this.#order.indexOf(key);
     if (index !== undefined) this.#loader.supersede(this.pageOf(index));
+    else this.#loader.exclude(key);
   }
 
   /** {@link RowPages.invalidate} for every row. */
