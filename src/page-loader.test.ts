@@ -294,3 +294,58 @@ describe("PageLoader", () => {
     expect(requests).toHaveLength(2);
   });
 });
+
+describe("PageLoader.detachAll", () => {
+  test("hands over the requests in flight without aborting them, and delivers none", async () => {
+    const { loader, request, onPage, onError } = setup();
+    loader.want([0, 32]);
+    const detached = loader.detachAll();
+    expect(detached).toHaveLength(2);
+    expect(loader.pending).toBe(0);
+    expect(request(0).signal.aborted).toBe(false);
+    expect(request(1).signal.aborted).toBe(false);
+
+    request(0).resolve(page("a"));
+    request(1).reject(new Error("late"));
+    await settled();
+    expect(onPage).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+
+    for (const controller of detached) controller.abort();
+    expect(request(0).signal.aborted).toBe(true);
+    expect(request(1).signal.aborted).toBe(true);
+  });
+
+  test("forgets failures, and leaves requests made afterwards alone", async () => {
+    const { loader, requests, request, onPage } = setup();
+    loader.want([0]);
+    request(0).reject(new Error("down"));
+    await settled();
+    expect(loader.failedAt(0)).toBe(true);
+    loader.want([32]);
+
+    const detached = loader.detachAll();
+    expect(loader.failedAt(0)).toBe(false);
+    loader.want([0]);
+    for (const controller of detached) controller.abort();
+    expect(requests).toHaveLength(3);
+    expect(request(2).signal.aborted).toBe(false);
+    request(2).resolve(page("a"));
+    await settled();
+    expect(onPage).toHaveBeenCalledTimes(1);
+  });
+
+  test("ends a want that is under way, as reset does", () => {
+    const { loader, requests } = setup();
+    const source = { calls: 0 };
+    loader.want([0]);
+    requests[0]!.signal.addEventListener("abort", () => {
+      source.calls++;
+      loader.detachAll();
+    });
+    loader.want([32, 64]);
+    expect(source.calls).toBe(1);
+    // The offsets were stated before the loader was emptied, and are wanted no longer.
+    expect(requests.map((r) => r.offset)).toEqual([0]);
+  });
+});

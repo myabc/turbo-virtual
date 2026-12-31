@@ -70,6 +70,17 @@ export class Scroller {
     return written !== null && Math.abs(this.offset - written) <= 1;
   }
 
+  /**
+   * Scrolls by `delta` px at once, for a list that has changed height above where the
+   * reader is. Not by way of that list's own scrolling, which would go on to where it
+   * takes the reader to be.
+   */
+  moveBy(delta: number): void {
+    if (this.#element) this.#element.scrollTop += delta;
+    else window.scrollBy({ top: delta, behavior: "instant" });
+    this.noteListScroll();
+  }
+
   /** Call after a list has scrolled. */
   noteListScroll(): void {
     this.#shared.written = this.offset;

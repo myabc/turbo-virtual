@@ -1,4 +1,5 @@
 import type { LocateErrorDetail } from "./locations.ts";
+import type { RefreshDetail } from "./refresh.ts";
 
 /** Detail of `turbo-virtual:stale`. */
 export interface StaleDetail {
@@ -26,6 +27,11 @@ export function reportStale(host: HTMLElement, detail: StaleDetail): boolean {
   return host.dispatchEvent(
     new CustomEvent("turbo-virtual:stale", { bubbles: true, cancelable: true, detail }),
   );
+}
+
+/** Says that the list has taken over a refresh, and what it is now. */
+export function reportRefreshed(host: HTMLElement, detail: RefreshDetail): void {
+  host.dispatchEvent(new CustomEvent("turbo-virtual:refreshed", { bubbles: true, detail }));
 }
 
 /** Says that rows could not be looked up by their ids. */

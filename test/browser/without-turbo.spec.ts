@@ -56,10 +56,10 @@ async function expectRowsMatchServer(page: Page, { admin }: Fixture): Promise<vo
 async function takeOrder({ list }: Fixture, keys: string[], version: string): Promise<void> {
   await list.evaluate(
     (host, [keys, version]) => {
-      host.setAttribute("keys", keys);
+      host.setAttribute("count", keys);
       host.setAttribute("version", version);
     },
-    [keys.join(" "), version] as const,
+    [String(keys.length), version] as const,
   );
 }
 
@@ -267,7 +267,7 @@ async function openAdoptedList(
       const { keys, version } = await admin("remove", { id: "row-3" });
       await adopted.evaluate(
         (host, { keys, version, moveFocus }) => {
-          host.setAttribute("keys", keys);
+          host.setAttribute("count", keys);
           host.setAttribute("version", version);
           // Leave the frame after focus was recorded but before the queued render.
           if (moveFocus) {
@@ -278,7 +278,7 @@ async function openAdoptedList(
             button.focus();
           }
         },
-        { keys: keys.join(" "), version, moveFocus },
+        { keys: String(keys.length), version, moveFocus },
       );
       await expect(editor).not.toBeAttached();
     },

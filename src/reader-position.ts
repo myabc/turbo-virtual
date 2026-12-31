@@ -74,8 +74,8 @@ export class ReaderPosition {
   #lastClaim = 0;
   /** Whether the reader was at the anchor edge after the last render or scroll. */
   #lastAtEdge = true;
-  /** A restore in progress. */
-  #pending: Place | null = null;
+  /** A restore in progress; by index where nobody knows the row to go to. */
+  #pending: ReaderPlace | null = null;
   /** Under way until settled; until then its row is the pending place. */
   #reveal: Reveal | null = null;
   /**
@@ -164,16 +164,25 @@ export class ReaderPosition {
    * the edge where the list opens, who stays there.
    */
   get current(): Place | null {
-    const pending = this.#pending;
-    const last = this.last;
+    const seen = this.currentSeen;
+    return seen?.key === undefined ? null : seen;
+  }
+
+  /**
+   * {@link ReaderPosition.current}, also where nobody knows the row at the top: then by
+   * the index of the placeholder there. Where the reader is, and not where a reveal that
+   * is under way takes them: that goes on by itself, or ends.
+   */
+  get currentSeen(): ReaderPlace | null {
+    const pending = this.#reveal ? null : this.#pending;
+    const last = this.#last;
     const lastAtEdge = this.#lastAtEdge;
     if (!this.#window.isOpen || this.#window.isHidden) return pending ?? (lastAtEdge ? null : last);
     if (pending && !this.#hasReaderMoved()) return pending;
     if (this.isAtEdge) return null;
     // A morph that has changed what is above the list has moved the rows already.
     if (Math.abs(this.#scroller.offset - this.#recordedAt) <= 1) return last;
-    const read = readPlace(this.#options.list, this.#scroller);
-    return read?.key === undefined ? null : read;
+    return readPlace(this.#options.list, this.#scroller);
   }
 
   /** Whether the reader is at the edge where the list opens. */
@@ -295,11 +304,14 @@ export class ReaderPosition {
     if (reveal && !reveal.isAwaiting && this.#options.isHopeless(reveal.key)) this.release();
   }
 
-  /** Brings the reader back to a place, over the next renders. Null leaves them be. */
-  restore(place: Place | null): void {
+  /**
+   * Brings the reader back to a place, over the next renders: to a row, or to an index
+   * where nobody knows the row. Null leaves them be.
+   */
+  restore(place: ReaderPlace | null): void {
     const pending = this.#pending;
     // A reveal of a row that is still there goes on.
-    if (pending && pending.key === place?.key) return;
+    if (pending && pending.key !== undefined && pending.key === place?.key) return;
     this.release();
     this.#pending = place;
     if (place) this.#scroller.startSeeking(this);
@@ -312,7 +324,7 @@ export class ReaderPosition {
   approach(): void {
     const pending = this.#pending;
     if (!pending || !this.#window.isOpen || this.#window.isHidden) return;
-    const index = this.#options.indexOf(pending.key);
+    const index = pending.key === undefined ? pending.index : this.#options.indexOf(pending.key);
     if (index === undefined) return;
     // Without a scroll event to follow, virtual-core would go on as if scrolling.
     if (this.#window.scrollToPlace(index, pending.offset)) {
@@ -362,8 +374,12 @@ export class ReaderPosition {
   }
 
   /** Scrolls towards the pending place, or the last bit when its row is mounted. */
-  #seek(rows: ReadonlyMap<string, HTMLElement>, pending: Place): void {
+  #seek(rows: ReadonlyMap<string, HTMLElement>, pending: ReaderPlace): void {
     const { indexOf, isPlaceholder, isLoading, isConfirmed, isUnavailable } = this.#options;
+    if (pending.key === undefined) {
+      this.#seekIndex(pending);
+      return;
+    }
     const row = rows.get(pending.key);
     if (!row || isPlaceholder(row)) {
       const index = indexOf(pending.key);
@@ -394,13 +410,31 @@ export class ReaderPosition {
   }
 
   /**
+   * Brings whatever is mounted at an index to its offset, once: with nobody to know the
+   * row there, a page that arrives later has nothing to be held to.
+   */
+  #seekIndex(pending: { index: number; offset: number }): void {
+    const at = [...this.#options.list.children].find(
+      (row) => row.getAttribute("data-index") === String(pending.index),
+    );
+    if (!at) {
+      this.#window.scrollToPlace(pending.index, pending.offset);
+      return;
+    }
+    const scroller = this.#scroller;
+    const delta = (at.getBoundingClientRect().top - scroller.top) / scroller.zoom + pending.offset;
+    if (Math.abs(delta) > TOLERANCE) this.#window.scrollBy(delta);
+    this.#pending = null;
+  }
+
+  /**
    * Px to scroll by so that the pending place is exact, or 0. Clears it when the row
    * is real, in place, and nothing is loading that could still move it.
    */
   #correction(rows: ReadonlyMap<string, HTMLElement>, loading: boolean): number {
     const scrollerTop = this.#scroller.top;
     const pending = this.#pending;
-    const row = pending && rows.get(pending.key);
+    const row = pending?.key === undefined ? undefined : rows.get(pending.key);
     if (!pending || !row || this.#options.isPlaceholder(row)) return 0;
     const delta =
       (row.getBoundingClientRect().top - scrollerTop) / this.#scroller.zoom + pending.offset;

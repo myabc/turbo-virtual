@@ -54,6 +54,19 @@ export class PinnedRows {
     return this.#keys;
   }
 
+  /** The rows that are pinned now, read from the DOM. Changes nothing. */
+  get current(): ReadonlySet<string> {
+    return this.#read();
+  }
+
+  /** Lets go of rows that are no longer in the list: nothing is held for them. */
+  release(keys: Iterable<string>): void {
+    for (const key of keys) {
+      if (this.#held === key) this.#held = null;
+      if (this.#deferred === key) this.#deferred = null;
+    }
+  }
+
   /** Whether the row `key` is held, and so has to be left as it is. */
   isHeld(key: string): boolean {
     return key === this.#held || key === this.#deferred;

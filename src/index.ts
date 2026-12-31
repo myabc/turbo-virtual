@@ -1,5 +1,6 @@
 import type { LoadErrorDetail, StaleDetail } from "./events.ts";
 import type { LocateErrorDetail } from "./locations.ts";
+import type { RefreshDetail } from "./refresh.ts";
 import { TurboVirtualListElement } from "./turbo-virtual-list-element.ts";
 
 export { TurboVirtualListElement };
@@ -10,6 +11,7 @@ export type { LocateRequest, Locations } from "./locations.ts";
 export type { Page, PageRequest, PageRow, PageSource } from "./page-loader.ts";
 export type { Place } from "./place.ts";
 export type { RevealOptions } from "./reader-position.ts";
+export type { RefreshDetail } from "./refresh.ts";
 export type { RowLocation } from "./row-order.ts";
 export type { RevealAlign } from "./row-window.ts";
 
@@ -23,6 +25,7 @@ declare global {
     "turbo-virtual:stale": CustomEvent<StaleDetail>;
     "turbo-virtual:error": CustomEvent<LoadErrorDetail>;
     "turbo-virtual:locate-error": CustomEvent<LocateErrorDetail>;
+    "turbo-virtual:refreshed": CustomEvent<RefreshDetail>;
   }
 }
 

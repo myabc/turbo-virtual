@@ -531,15 +531,16 @@ test("a key in the document that adopted the list cancels a reveal", async ({ pa
   }
 });
 
-const endings: Record<string, (host: TurboVirtualListElement) => void> = {
+/** Each with the count and the version of the list once the server has let go of row-900. */
+const endings: Record<
+  string,
+  (host: TurboVirtualListElement, next: readonly [count: string, version: string]) => void
+> = {
   "the list disconnects": (host) => host.remove(),
   "src changes": (host) => host.setAttribute("src", `${host.getAttribute("src")}&other=1`),
-  "its key leaves the list": (host) => {
-    const keys = host
-      .getAttribute("keys")!
-      .split(/[\t\n\f\r ]+/)
-      .filter(Boolean);
-    host.setAttribute("keys", keys.filter((key) => key !== "row-900").join(" "));
+  "its key leaves the list": (host, [count, version]) => {
+    host.setAttribute("count", count);
+    host.setAttribute("version", version);
   },
 };
 for (const [name, end] of Object.entries(endings)) {
@@ -548,7 +549,8 @@ for (const [name, end] of Object.entries(endings)) {
     await admin("hold");
     const revealed = reveal(page, "row-900");
     await heldRequests(PAGES_AROUND_ROW_900);
-    await list.evaluate(end);
+    const { count, version } = await admin("remove", { id: "row-900" });
+    await list.evaluate(end, [String(count), version] as const);
     expect(await revealed).toBeNull();
     await admin("release");
   });

@@ -11,6 +11,7 @@ import type {
   PageRequest,
   PageRow,
   PageSource,
+  RefreshDetail,
   RowLocation,
   StaleDetail,
   TurboVirtualListElement,
@@ -27,6 +28,10 @@ list.addEventListener("turbo-virtual:stale", (event) => {
 });
 document.addEventListener("turbo-virtual:error", (event) => {
   expectTypeOf(event).toEqualTypeOf<CustomEvent<LoadErrorDetail>>();
+});
+document.addEventListener("turbo-virtual:refreshed", (event) => {
+  expectTypeOf(event).toEqualTypeOf<CustomEvent<RefreshDetail>>();
+  expectTypeOf(event.detail).toEqualTypeOf<{ count: number; version: string }>();
 });
 window.addEventListener("turbo-virtual:stale", (event) => {
   expectTypeOf(event.detail.reason).toEqualTypeOf<"version" | "rows">();

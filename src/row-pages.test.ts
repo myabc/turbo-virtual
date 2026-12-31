@@ -1,6 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
-import { checkedSource, type Page, type PageRequest, type PageRow } from "./page-loader.ts";
-import { OrderConflict } from "./row-order.ts";
+import type { Locations } from "./locations.ts";
+import {
+  checkedSource,
+  type Page,
+  type PageRequest,
+  type PageRow,
+  type PageSource,
+} from "./page-loader.ts";
+import { OrderConflict, SparseOrder } from "./row-order.ts";
 import { RowPages } from "./row-pages.ts";
 
 const PAGE_SIZE = 20;
@@ -37,11 +44,13 @@ function setup(count = COUNT) {
   const onChange = vi.fn();
   const onError = vi.fn();
   const protectedKeys = new Set<string>();
+  /** Looks nothing up until a test gives it a `locate`. */
+  const source: PageSource = checkedSource(
+    () => ({ load }),
+    () => {},
+  );
   const pages = new RowPages({
-    source: checkedSource(
-      () => ({ load }),
-      () => {},
-    ),
+    source,
     pageSize: PAGE_SIZE,
     count,
     version: "v7",
@@ -65,6 +74,7 @@ function setup(count = COUNT) {
   const offsets = () => requests.map((request) => request.offset);
   return {
     pages,
+    source,
     answers,
     requests,
     pending,
@@ -278,7 +288,7 @@ describe("RowPages evidence", () => {
     // From before a refresh it can be an answer from before the change.
     expect(pages.isStale).toBe(true);
 
-    pages.refreshed([], 0);
+    pages.commitOrder(pages.stage(COUNT, "v7", [], 0)!, "v7", []);
     await arrive(460, page(460));
     expect(pages.isStale).toBe(false);
     await arrive(480, page(480, { version: "v8" }));
@@ -288,7 +298,7 @@ describe("RowPages evidence", () => {
   test("a page that never fits is reported once, although others do", async () => {
     const { pages, arrive, onStale } = setup();
     await arrive(440, page(440, { version: "v8" }));
-    pages.refreshed([], 0);
+    pages.commitOrder(pages.stage(COUNT, "v7", [], 0)!, "v7", []);
     await arrive(460, page(460));
     await arrive(440, page(440, { version: "v8" }));
     expect(pages.isStale).toBe(true);
@@ -298,7 +308,9 @@ describe("RowPages evidence", () => {
   test("a refresh that leaves the order alone keeps rows for display and asks again", async () => {
     const { pages, arrive, answers, offsets, settled } = setup();
     await arrive(440, page(440));
-    pages.refreshed(rows(1, 2), 0);
+    const order = pages.stage(COUNT, "v7", [], 0)!;
+    order.learn(rows(1, 2).map(({ key }, index) => ({ key, index })));
+    pages.commitOrder(order, "v7", rows(1, 2));
     expect(pages.get("row-441")).toBeDefined();
     expect(pages.order.at(0)).toBe("row-1");
     pages.want([0, 1]);
@@ -446,5 +458,175 @@ describe("RowPages invalidation", () => {
     expect(pages.unavailable("row-442")).toBe(false);
     pages.retry();
     expect(pages.unavailable("row-441")).toBe(false);
+  });
+});
+
+describe("RowPages.commitOrder", () => {
+  test("installs another order with its rows, and hands over the requests of the old one", async () => {
+    const { pages, pending, requests, arrive, onChange } = setup();
+    await arrive(0, page(0));
+    pages.want([0, 440]);
+    expect(pending.map(({ offset }) => offset)).toEqual([440]);
+    const old = requests.at(-1)!;
+
+    const order = new SparseOrder(900);
+    order.learn([
+      { key: "row-3", index: 0 },
+      { key: "new-1", index: 1 },
+    ]);
+    const detached = pages.commitOrder(order, "v8", [
+      { key: "row-3", html: '<li id="row-3">new</li>' },
+      { key: "new-1", html: '<li id="new-1"></li>' },
+    ]);
+    expect(pages.order).toBe(order);
+    expect(pages.version).toBe("v8");
+    expect(pages.loading).toBe(false);
+    // Not aborted here: whoever listens is to find the new order in place.
+    expect(old.signal.aborted).toBe(false);
+    expect(detached).toHaveLength(2);
+    expect(pages.get("row-3")).toBe('<li id="row-3">new</li>');
+    expect(pages.isConfirmed("new-1")).toBe(true);
+    // Kept for display, should a page of the new order place it.
+    expect(pages.get("row-1")).toBe('<li id="row-1"></li>');
+    expect(pages.isConfirmed("row-1")).toBe(false);
+
+    // The page that was asked for under the old order arrives, and counts for nothing.
+    onChange.mockClear();
+    pending[0]!.resolve(page(440));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pages.order.at(440)).toBeUndefined();
+    expect(pages.isStale).toBe(false);
+    expect(onChange).not.toHaveBeenCalled();
+    for (const controller of detached) controller.abort();
+    expect(old.signal.aborted).toBe(true);
+  });
+
+  test("the rows that came with it are fresh, and all others are asked for again", async () => {
+    const { pages, arrive, offsets } = setup();
+    await arrive(0, page(0));
+    await arrive(20, page(20));
+    const order = new SparseOrder(COUNT);
+    order.learn(rows(1, 40).map(({ key }, index) => ({ key, index })));
+    pages.commitOrder(order, "v8", rows(1, 20));
+    const before = offsets().length;
+    pages.want([0, 5, 25]);
+    expect(offsets().slice(before)).toEqual([20]);
+  });
+
+  test("another version ends what made the list stale", async () => {
+    const { pages, arrive, onStale } = setup();
+    await arrive(0, page(0, { version: "v8" }));
+    expect(pages.isStale).toBe(true);
+    pages.commitOrder(new SparseOrder(COUNT), "v8", []);
+    expect(pages.isStale).toBe(false);
+    await arrive(0, page(0, { version: "v9" }));
+    expect(onStale).toHaveBeenCalledTimes(2);
+  });
+
+  test("the same order keeps what is known, and a stale list stays stale until a page fits", async () => {
+    const { pages, arrive, offsets } = setup();
+    await arrive(0, page(0));
+    await arrive(20, page(20, { version: "v8" }));
+    expect(pages.isStale).toBe(true);
+    const order = pages.stage(COUNT, "v7", [], 0)!;
+    const detached = pages.commitOrder(order, "v7", rows(1, 20));
+    expect(detached).toHaveLength(0);
+    expect(pages.order).toBe(order);
+    expect(pages.order.indexOf("row-7")).toBe(6);
+    expect(pages.isStale).toBe(true);
+    // Also the rows that came with it: the response can be from before the change.
+    const before = offsets().length;
+    await arrive(0, page(0));
+    expect(offsets().slice(before)).toEqual([0]);
+    expect(pages.isStale).toBe(false);
+  });
+
+  test("gives up the lookups of an order that is left, and not those of one that stays", async () => {
+    const signals: AbortSignal[] = [];
+    const { pages, source } = setup();
+    source.locate = ({ signal }) => {
+      signals.push(signal);
+      return new Promise(() => {});
+    };
+    void pages.locate(["row-900"]);
+    expect(pages.commitOrder(pages.stage(COUNT, "v7", [], 0)!, "v7", [])).toHaveLength(0);
+    expect(signals[0]!.aborted).toBe(false);
+    const detached = pages.commitOrder(new SparseOrder(5), "v8", []);
+    expect(signals[0]!.aborted).toBe(false);
+    for (const controller of detached) controller.abort();
+    expect(signals[0]!.aborted).toBe(true);
+  });
+});
+
+describe("RowPages.locate in a proposed order", () => {
+  const proposal = () => ({ order: new SparseOrder(900), version: "v8" });
+
+  test("learns into that order alone, and tells what is missing", async () => {
+    const { pages, source } = setup();
+    source.locate = () =>
+      Promise.resolve({
+        count: 900,
+        version: "v8",
+        positions: [
+          { key: "row-5", index: 700 },
+          { key: "gone", missing: true },
+        ],
+      });
+    const target = proposal();
+    const result = await pages.locate(["row-5", "gone"], undefined, { target });
+    expect(result).toEqual({ status: "located", missing: ["gone"] });
+    expect(target.order.indexOf("row-5")).toBe(700);
+    expect(pages.order.indexOf("row-5")).toBeUndefined();
+    expect(pages.isStale).toBe(false);
+  });
+
+  test("asks also for rows that the list knows, and not for those the proposal knows", async () => {
+    const { pages, source, arrive } = setup();
+    await arrive(0, page(0));
+    const asked: string[][] = [];
+    source.locate = ({ keys }) => {
+      asked.push([...keys]);
+      return Promise.resolve({
+        count: 900,
+        version: "v8",
+        positions: keys.map((key, index) => ({ key, index })),
+      });
+    };
+    const target = proposal();
+    target.order.learn([{ key: "row-2", index: 80 }]);
+    await pages.locate(["row-1", "row-2"], undefined, { target });
+    expect(asked).toEqual([["row-1"]]);
+  });
+
+  test("an answer of another order than the proposed one makes the list stale", async () => {
+    const { pages, source, onStale } = setup();
+    source.locate = () =>
+      Promise.resolve({ count: 900, version: "v7", positions: [{ key: "a", index: 1 }] });
+    const target = proposal();
+    expect(await pages.locate(["a"], undefined, { target })).toEqual({
+      status: "inconsistent",
+      reason: "version",
+    });
+    expect(target.order.indexOf("a")).toBeUndefined();
+    expect(onStale).toHaveBeenCalledWith("version");
+  });
+
+  test("stays good when the list learns a page meanwhile, and ends with its signal", async () => {
+    const { pages, source, arrive } = setup();
+    let answer!: (value: Locations) => void;
+    source.locate = () => new Promise((resolve) => (answer = resolve));
+    const target = proposal();
+    const ending = new AbortController();
+    const first = pages.locate(["a"], ending.signal, { target });
+    await arrive(0, page(0));
+    answer({ count: 900, version: "v8", positions: [{ key: "a", index: 1 }] });
+    expect(await first).toEqual({ status: "located", missing: [] });
+
+    const second = pages.locate(["b"], ending.signal, { target });
+    ending.abort();
+    answer({ count: 900, version: "v8", positions: [{ key: "b", index: 2 }] });
+    expect(await second).toEqual({ status: "obsolete" });
+    expect(target.order.indexOf("b")).toBeUndefined();
   });
 });

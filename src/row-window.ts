@@ -265,13 +265,15 @@ export class RowWindow {
    * scrolling ask for renders, and one against the old offset would take out the rows in
    * view, request pages nobody reads, or move focus. One render follows at the end.
    *
-   * @param apply - Answers whether the order of the rows has changed, at whatever count.
+   * @param apply - Answers whether the order of the rows has changed, at whatever count;
+   * null when it has left everything as it was, and nothing is to follow.
    */
-  changeKeys(apply: () => boolean, approach: () => void = () => {}): void {
+  changeKeys(apply: () => boolean | null, approach: () => void = () => {}): void {
     this.catchUp();
     this.#holding++;
     try {
       const reordered = apply();
+      if (reordered === null) return;
       if (this.#state) {
         const { virtualizer, heights } = this.#state;
         if (reordered) {

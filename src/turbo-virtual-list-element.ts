@@ -1,4 +1,4 @@
-import { reportLoadError, reportLocateError, reportStale } from "./events.ts";
+import { reportLoadError, reportLocateError, reportRefreshed, reportStale } from "./events.ts";
 import { HttpPageSource } from "./http-page-source.ts";
 import { fitsLayout } from "./layout-limit.ts";
 import { readHostOrder, readInline, readUnsigned, validateRowMarkup } from "./list-markup.ts";
@@ -84,6 +84,8 @@ export class TurboVirtualListElement extends HTMLElement {
   #checkedForMargins = new WeakSet<Element>();
   /** Whether Turbo has begun to morph the element since the last update. */
   #isMorphed = false;
+  /** Whether the element itself is writing `count` and `version`, which proposes nothing. */
+  #isReflecting = false;
 
   /**
    * Where pages come from: an {@link HttpPageSource} on `src`, unless set. One that is set
@@ -204,8 +206,9 @@ export class TurboVirtualListElement extends HTMLElement {
     if (name === "recover") {
       // Until then, #start is still to come and reads it.
       if (this.#running) this.#staleList.recoverChanged();
-    } else if (name === "count" || name === "version") this.#refreshStarting();
-    else this.#queueUpdate();
+    } else if (name === "count" || name === "version") {
+      if (!this.#isReflecting) this.#refreshStarting();
+    } else this.#queueUpdate();
   }
 
   get #opensAtEnd(): boolean {
@@ -244,22 +247,49 @@ export class TurboVirtualListElement extends HTMLElement {
         this.#start();
         return;
       }
-      const attributes = this.#attempt(() => this.#readAttributes());
-      if (!attributes) {
-        this.#refresh.abandon();
+      const refresh = this.#refresh;
+      // A morph of the host has turned it on again, and the new order can be a while in
+      // coming: until then the browser would scroll for what other lists do above.
+      if (isMorphed) this.#turnOffScrollAnchoring();
+      // What a morph brought is a slice of the list; a script that sets the host brings none.
+      const staged = isMorphed ? refresh.staged : null;
+      const proposal = this.#attempt(() => {
+        const attributes = this.#readAttributes();
+        const inline = staged && refresh.hasBegun ? readInline(this, staged as HTMLElement) : null;
+        return { ...attributes, rows: inline?.rows ?? [], offset: inline?.offset ?? null };
+      });
+      if (!proposal) {
+        // The list stays as it is, and the host says again what that is.
+        if (refresh.hasBegun) refresh.reject();
         return;
       }
-      this.#pins.selector = attributes.pin;
-      const { count, version } = attributes;
-      if (count === this.#pages.order.size && version === this.#pages.version) {
-        this.#refresh.apply(isMorphed ? attributes.offset : null);
-      } else {
-        // Until a new order can be taken over with the reader left in place, the list
-        // stays as it is.
-        this.#refresh.abandon();
+      this.#pins.selector = proposal.pin;
+      if (refresh.hasBegun) {
+        const { count, version, rows, offset } = proposal;
+        const proposed = this.#attempt(() => {
+          refresh.propose({ count, version, rows, offset, list: staged });
+          return true;
+        });
+        if (!proposed) refresh.reject();
+        return;
       }
       this.#window.render();
     });
+  }
+
+  /** Has the host state the count and the version that the list has. */
+  #reflect(): void {
+    if (!this.#running) return;
+    this.#isReflecting = true;
+    try {
+      const count = String(this.#pages.order.size);
+      if (this.getAttribute("count") !== count) this.setAttribute("count", count);
+      if (this.getAttribute("version") !== this.#pages.version) {
+        this.setAttribute("version", this.#pages.version);
+      }
+    } finally {
+      this.#isReflecting = false;
+    }
   }
 
   /** One function, so that waiting twice still starts the element once. */
@@ -398,8 +428,15 @@ export class TurboVirtualListElement extends HTMLElement {
       pins: this.#pins,
       position: this.#position,
       staleList,
+      scroller,
+      list,
+      pageSize: this.#number("page-size", 32),
+      isPlaceholder: (row) => renderer.isPlaceholder(row),
+      adopt: (next) => renderer.adoptAttributes(next),
+      reflect: () => this.#reflect(),
       // A morph of the host has turned it on again.
       onTakenOver: () => this.#turnOffScrollAnchoring(),
+      onRefreshed: (detail) => reportRefreshed(this, detail),
       signal,
     });
     const disconnectTurbo = connectTurbo(this, list, {
@@ -409,8 +446,8 @@ export class TurboVirtualListElement extends HTMLElement {
       },
       refreshList: (next) => {
         this.#warnOfForms(next.children);
-        renderer.adoptAttributes(next);
-        this.#refresh.receive([...next.children].map((row) => row.outerHTML));
+        // Nothing of it counts until the order that came with it does.
+        this.#refresh.receive(next);
       },
     });
     signal.addEventListener("abort", disconnectTurbo);
@@ -492,6 +529,8 @@ export class TurboVirtualListElement extends HTMLElement {
     const revealed = this.#position.revealKey;
     if (revealed !== null) yield revealed;
     yield* this.#pins.staysMounted;
+    // For as long as a new order waits: what is brought over is told by where it was.
+    yield* this.#refresh.keys();
   }
 
   #stop(): void {

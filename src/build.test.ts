@@ -55,6 +55,7 @@ test("the types cover the element and its page source", async () => {
     "PageRow",
     "PageSource",
     "Place",
+    "RefreshDetail",
     "RevealAlign",
     "RevealOptions",
     "RowLocation",
@@ -80,7 +81,7 @@ test("the types put the element and its events in the DOM's own maps", async () 
   expect(types).toContain("declare global");
   expect(types).toMatch(/interface HTMLElementTagNameMap \{\s*"turbo-virtual-list":/);
   expect(types).toMatch(
-    /interface GlobalEventHandlersEventMap \{\s*"turbo-virtual:stale":[^}]*"turbo-virtual:error":[^}]*"turbo-virtual:locate-error":/,
+    /interface GlobalEventHandlersEventMap \{\s*"turbo-virtual:stale":[^}]*"turbo-virtual:error":[^}]*"turbo-virtual:locate-error":[^}]*"turbo-virtual:refreshed":/,
   );
 });
 

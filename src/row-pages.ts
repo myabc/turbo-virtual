@@ -2,10 +2,13 @@ import type { StaleDetail } from "./events.ts";
 import { inconsistencyOf, type LookupResult, uniqueKeys, validateLocations } from "./locations.ts";
 import { PageLoader, type Page, type PageRow, type PageSource } from "./page-loader.ts";
 import { RowCache } from "./row-cache.ts";
-import { type RowLocation, type RowOrder, SparseOrder } from "./row-order.ts";
+import { OrderConflict, type RowLocation, type RowOrder, SparseOrder } from "./row-order.ts";
 
 /** Stands in for the offset of a page, where it is a lookup that did not fit the order. */
 const LOOKUP = -1;
+
+/** Stands in for the offset of a page, where it is the host's markup that did not fit. */
+const HOST = -2;
 
 /** Pages kept beyond the rows that are mounted. */
 const SPARE_PAGES = 10;
@@ -61,6 +64,8 @@ export class RowPages {
   readonly #refused = new Set<number>();
   /** Aborts the lookups of the source that is asked now. */
   #lookups = new AbortController();
+  /** Settles when the list asks its source again; null while it does. */
+  #paused: { promise: Promise<void>; resolve: () => void } | null = null;
 
   constructor(options: RowPagesOptions) {
     const { source, pageSize, count, version } = options;
@@ -114,15 +119,23 @@ export class RowPages {
    * @param keys - Ids of rows; those whose position is known are not asked for.
    * @param signal - Aborts when the answer is no longer waited for.
    * @param options - With `includeKnown`, rows that are known are asked for too, and
-   * the answer then has to agree with where they are.
+   * the answer then has to agree with where they are. With `target`, the rows are looked
+   * up in an order that a refresh proposes: the answer has to be of that order, is learned
+   * into it alone, and stays good whatever the list itself learns meanwhile.
    */
   async locate(
     keys: Iterable<string>,
     signal?: AbortSignal,
-    options: { includeKnown?: boolean } = {},
+    options: { includeKnown?: boolean; target?: { order: SparseOrder; version: string } } = {},
   ): Promise<LookupResult> {
+    const { target } = options;
+    // Whoever has paused the list takes it to another order, which answers then.
+    if (!target && this.#paused) await this.#whenAsking();
+    if (signal?.aborted) return { status: "obsolete" };
+    const order = target?.order ?? this.#order;
+    const version = target?.version ?? this.#version;
     const asked = uniqueKeys(keys).filter(
-      (key) => options.includeKnown || this.#order.indexOf(key) === undefined,
+      (key) => options.includeKnown || order.indexOf(key) === undefined,
     );
     if (asked.length === 0) return { status: "located", missing: [] };
     const { source } = this.#options;
@@ -131,13 +144,14 @@ export class RowPages {
     if (!locate) return { status: "unsupported" };
 
     const run = this.#lookups.signal;
-    const order = this.#order;
     const given = signal ? AbortSignal.any([run, signal]) : run;
-    // Another order, or another source: the answer is then of something else.
-    const isObsolete = () => given.aborted || order !== this.#order;
+    // Another order, or another source: the answer is then of something else. A proposed
+    // order is its owner's to give up, by the signal.
+    const isObsolete = () => given.aborted || (!target && order !== this.#order);
     let answer: unknown;
     try {
-      answer = await locate({ keys: asked, signal: given });
+      // Not for longer than it is waited for: a source need not heed the signal.
+      answer = await Promise.race([locate({ keys: asked, signal: given }), ended(given)]);
       if (isObsolete()) return { status: "obsolete" };
       validateLocations(answer, asked);
     } catch (error) {
@@ -148,7 +162,7 @@ export class RowPages {
       return { status: "failed", error };
     }
 
-    if (answer.version !== this.#version) return this.#contradicted("version", answer.version);
+    if (answer.version !== version) return this.#contradicted("version", answer.version);
     if (answer.count !== order.size) return this.#contradicted("rows", answer.version);
     const hits = answer.positions.filter((position) => position.missing === undefined);
     try {
@@ -248,22 +262,36 @@ export class RowPages {
   }
 
   /**
-   * Takes over the rows of a refresh that leaves the order as it is. What is held is kept
-   * for display, and requested again when wanted.
+   * Takes over what a refresh has brought: the order that it proposed, or the same one
+   * again, and the rows that came with it. All other HTML is kept for display, and
+   * requested again when wanted. Whoever calls has checked that all of it fits, and has
+   * `order` know where `rows` are.
+   *
+   * @returns The controllers of what was under way for the list as it was: requests for
+   * pages, and for another order also lookups. None of them is delivered any more. The
+   * caller aborts them once everything else is in place, as whoever listens can call back in.
    */
-  refreshed(rows: readonly PageRow[], offset: number): void {
-    this.#isRefreshed = true;
-    this.#markStale();
-    const positions = rows.map(({ key }, at) => ({ key, index: offset + at }));
-    try {
-      this.#order.learn(positions);
-      for (const { key, html } of rows) this.#cache.set(key, html);
-    } catch {
-      // Rows that do not fit the order are left to the pages, which tell of it.
+  commitOrder(order: SparseOrder, version: string, rows: readonly PageRow[]): AbortController[] {
+    const isSame = order === this.#order;
+    const detached = this.#loader.detachAll();
+    this.#refused.clear();
+    if (!isSame) {
+      detached.push(this.#lookups);
+      this.#lookups = new AbortController();
+      this.#order = order;
+      this.#version = version;
+      this.#isStale = false;
+      this.#isReported = false;
+      this.#reported.clear();
     }
+    this.#isRefreshed = true;
+    this.resume();
+    this.#cache.markAllStale();
     // The response can be from before the change that made the list stale, and its rows fit
-    // the order then too. So those in view are requested, as only a later page can tell.
-    if (this.#isStale) this.#markStale();
+    // the order then too. So they are requested as well, as only a later page can tell.
+    if (!this.#isStale) for (const { key, html } of rows) this.#cache.set(key, html);
+    else for (const { key, html } of rows) this.#cache.set(key, html, true);
+    return detached;
   }
 
   /**
@@ -300,7 +328,83 @@ export class RowPages {
       if (!this.#refused.has(offset)) offsets.add(offset);
     }
     this.prune();
-    this.#loader.want(offsets);
+    if (!this.#paused) this.#loader.want(offsets);
+  }
+
+  /**
+   * Checks what a refresh proposes against what is held, and answers the order to gather
+   * its positions in: the one that is held when the version is the same, which `rows` are
+   * not yet learned into, or else a new one that knows `rows`. Null when the proposal
+   * cannot be: the same version with another count, or with rows elsewhere than they are
+   * known to be. The list is then stale.
+   *
+   * @param offset - Index of the first of `rows`.
+   * @throws TypeError when the rows are not well formed among themselves.
+   */
+  stage(
+    count: number,
+    version: string,
+    rows: readonly PageRow[],
+    offset: number,
+  ): SparseOrder | null {
+    const positions = rows.map(({ key }, at) => ({ key, index: offset + at }));
+    if (version !== this.#version) {
+      const order = new SparseOrder(count);
+      order.learn(positions);
+      return order;
+    }
+    try {
+      if (count !== this.#order.size) throw new OrderConflict("Another count in the same version");
+      this.#order.check(positions);
+    } catch (error) {
+      if (!(error instanceof OrderConflict)) throw error;
+      this.#reportStale("rows", HOST, version);
+      return null;
+    }
+    return this.#order;
+  }
+
+  /**
+   * Stops asking the source for the list as it is, as another order is about to take over:
+   * requests for pages are given up and none are made, and lookups wait. What is held stays.
+   * Ends with {@link RowPages.commitOrder} or {@link RowPages.resume}.
+   */
+  pause(): void {
+    if (this.#paused) return;
+    let resolve!: () => void;
+    const promise = new Promise<void>((settle) => {
+      resolve = settle;
+    });
+    this.#paused = { promise, resolve };
+    this.#loader.reset();
+    this.#retireLookups();
+  }
+
+  /** Has the source asked again after {@link RowPages.pause}. The caller renders. */
+  resume(): void {
+    const paused = this.#paused;
+    this.#paused = null;
+    paused?.resolve();
+  }
+
+  /**
+   * Takes what a refresh has brought for evidence that the list is out of date: it cannot
+   * be under the version that it names, by what is held of that.
+   */
+  dispute(reason: StaleDetail["reason"], version: string): void {
+    this.#reportStale(reason, HOST, version);
+  }
+
+  /** Settles once the source is asked for the list as it is: at once, unless paused. */
+  async #whenAsking(): Promise<void> {
+    if (!this.#paused) return;
+    await this.#paused.promise;
+    return this.#whenAsking();
+  }
+
+  /** Whether the source is not asked for the list as it is. */
+  get isPaused(): boolean {
+    return this.#paused !== null;
   }
 
   /**
@@ -433,6 +537,15 @@ export class RowPages {
     }
     return null;
   }
+}
+
+/** Rejects once `signal` is aborted, and never settles otherwise. */
+function ended(signal: AbortSignal): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    const end = () => reject(new DOMException("The lookup was given up", "AbortError"));
+    if (signal.aborted) end();
+    else signal.addEventListener("abort", end, { once: true });
+  });
 }
 
 function positionsOf({ rows, offset }: Page): RowLocation[] {

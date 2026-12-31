@@ -406,7 +406,7 @@ for (const isCanceled of [false, true]) {
     const { keys } = await fixture.admin("state");
     const revealed = await fixture.list.evaluateHandle(
       (host: TurboVirtualListElement, [keys, version]) => {
-        host.setAttribute("keys", keys);
+        host.setAttribute("count", keys);
         host.setAttribute("version", version);
         // Undefined until the reveal has ended.
         const reveal: { result: string | null | undefined } = { result: undefined };
@@ -416,7 +416,7 @@ for (const isCanceled of [false, true]) {
         });
         return reveal;
       },
-      [keys.join(" "), version] as const,
+      [String(keys.length), version] as const,
     );
     await expect
       .poll(async () => (await seen(page)).filter(({ type }) => type === "turbo-virtual:error"))

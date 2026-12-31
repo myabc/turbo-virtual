@@ -127,11 +127,22 @@ export class PageLoader {
    * An abort listener can immediately request the same offsets again.
    */
   reset(): void {
+    for (const controller of this.detachAll()) controller.abort();
+  }
+
+  /**
+   * Gives up the requests in flight and forgets failures, as {@link PageLoader.reset}
+   * does, but leaves aborting them to the caller: whoever listens for that can call back
+   * in, and is to find the new state in place by then.
+   *
+   * @returns The controllers of the requests given up. None of them is delivered.
+   */
+  detachAll(): AbortController[] {
     this.#resets++;
     const previous = [...this.#inFlight.values()];
     this.#inFlight.clear();
     this.#failed.clear();
-    for (const controller of previous) controller.abort();
+    return previous;
   }
 
   /** Forgets failures so that the next {@link PageLoader.want} requests them again. */
