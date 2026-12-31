@@ -171,6 +171,10 @@ test.describe("measurements", () => {
       }
     }
     const report = {
+      // The revision that was measured, where the runner tells of it.
+      revision: process.env["GITHUB_SHA"] ?? null,
+      runner: `${process.platform} ${process.arch}, Node ${process.version}`,
+      rows: n,
       browser: browserName,
       version: page.context().browser()?.version(),
       viewport: page.viewportSize(),
