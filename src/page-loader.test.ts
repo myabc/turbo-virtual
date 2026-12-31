@@ -103,6 +103,41 @@ describe("PageLoader", () => {
     expect(requests.map((r) => r.offset)).toEqual([0, 0, 32]);
   });
 
+  test("reset() keeps requests started by an abort listener", async () => {
+    const { loader, request, onPage, onError } = setup();
+    loader.want([0, 32]);
+    request(0).signal.addEventListener("abort", () => loader.want([32]));
+
+    loader.reset();
+
+    expect(request(0).signal.aborted).toBe(true);
+    expect(request(1).signal.aborted).toBe(true);
+    expect(loader.pending).toBe(1);
+    expect(request(2).signal.aborted).toBe(false);
+    const current = page("new");
+    request(1).reject(new Error("late"));
+    request(2).resolve(current);
+    await settled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(32, current);
+  });
+
+  test("a reset() in an abort listener ends the old round of cancellations", () => {
+    const { loader, request } = setup();
+    loader.want([0, 32]);
+    request(0).signal.addEventListener("abort", () => {
+      loader.reset();
+      loader.want([64]);
+    });
+
+    loader.want([96]);
+
+    expect(request(1).signal.aborted).toBe(true);
+    expect(request(2).offset).toBe(64);
+    expect(request(2).signal.aborted).toBe(false);
+    expect(loader.pending).toBe(1);
+  });
+
   test("a response from before reset() is discarded", async () => {
     const { loader, request, onPage } = setup();
     loader.want([0]);

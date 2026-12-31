@@ -76,6 +76,7 @@ export class PageLoader {
     const resets = this.#resets;
     const wanted = new Set(offsets);
     for (const offset of this.#inFlight.keys()) {
+      if (this.#resets !== resets) return;
       if (!wanted.has(offset)) this.supersede(offset);
     }
     for (const offset of wanted) {
@@ -85,13 +86,15 @@ export class PageLoader {
   }
 
   /**
-   * Call when the list changes. Aborts everything and forgets failures; responses
-   * to earlier requests are never delivered.
+   * Aborts the requests in flight when the list changes and forgets failures.
+   * An abort listener can immediately request the same offsets again.
    */
   reset(): void {
     this.#resets++;
-    for (const offset of this.#inFlight.keys()) this.supersede(offset);
+    const previous = [...this.#inFlight.values()];
+    this.#inFlight.clear();
     this.#failed.clear();
+    for (const controller of previous) controller.abort();
   }
 
   /** Forgets failures so that the next {@link PageLoader.want} requests them again. */
