@@ -186,18 +186,62 @@ test("without Turbo, a row with focus on a control inside stays as it is", async
   await expect(fixture.row("row-901").locator(".t")).toHaveText("cards row-901 rev 1");
   await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
   await expect(input).toHaveValue("draft");
+  await expect(input).toBeFocused();
   expect(await input.evaluate((element) => "original" in element)).toBe(true);
   // Once focus has left the row, nothing in it is lost by the update.
   await fixture.row("row-901").focus();
   await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 1");
 });
 
+const notTurbo: Record<string, () => void> = {
+  // Browsers answer `window.Turbo` with it.
+  "an element with the id Turbo": () => {
+    document.body.appendChild(document.createElement("div")).id = "Turbo";
+  },
+  "a Turbo that is null": () => {
+    Object.assign(window, { Turbo: null });
+  },
+};
+for (const [name, define] of Object.entries(notTurbo)) {
+  test(`${name} is not taken for Turbo`, async ({ page }) => {
+    const fixture = await openWithoutTurbo(page);
+    await page.evaluate(define);
+    expect(await page.evaluate(() => typeof window.Turbo)).toBe("object");
+    await goTo(page, "row-900");
+    const input = fixture.row("row-900").locator("input");
+    await input.focus();
+    await page.keyboard.type("draft");
+    await fixture.admin("bump", { id: "row-900" });
+    await fixture.admin("bump", { id: "row-901" });
+    await fixture.list.evaluate((host: TurboVirtualListElement) => host.invalidate());
+    await expect(fixture.row("row-901").locator(".t")).toHaveText("cards row-901 rev 1");
+    await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 0");
+    await expect(input).toHaveValue("draft");
+    await expect(input).toBeFocused();
+  });
+
+  test(`${name} is not asked about a form that is to be confirmed`, async ({ page }) => {
+    // With this, the element follows what forms do.
+    await openWithoutTurbo(page, { recover: true });
+    await page.evaluate(define);
+    // An error would fail the test: see `afterEach`.
+    await page.evaluate(async () => {
+      const form = document.body.appendChild(document.createElement("form"));
+      form.setAttribute("data-turbo-confirm", "Sure?");
+      form.addEventListener("submit", (event) => event.preventDefault());
+      form.requestSubmit();
+      // The element looks for Turbo in a timeout of its own.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  });
+}
+
 async function openAdoptedList(
   page: Page,
   { turbo, shadow = false }: { turbo: boolean; shadow?: boolean },
 ) {
   const { admin, list } = await openList(page, { turbo });
-  expect(await page.evaluate(() => typeof window.Turbo?.morphElements === "function")).toBe(turbo);
+  expect(await page.evaluate(() => typeof window.Turbo !== "undefined")).toBe(turbo);
   await expect(list.locator("#row-1")).toHaveAttribute("data-index", "0");
   await list.evaluate((host, shadow) => {
     const root = shadow
@@ -354,12 +398,10 @@ for (const [where, target] of [
   });
 }
 
-test("a row that stays pinned catches up when the morph has gone since the start", async ({
-  page,
-}) => {
+test("a row that stays pinned catches up when Turbo has gone since the start", async ({ page }) => {
   const fixture = await openList(page);
   await page.evaluate(() => {
-    Object.assign(window, { Turbo: { ...window.Turbo, morphElements: undefined } });
+    Object.assign(window, { Turbo: undefined });
   });
   await missUpdate(page, fixture);
   await fixture

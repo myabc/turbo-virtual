@@ -10,6 +10,8 @@ Despite the name, the package does not depend on Turbo. Its only runtime depende
 
 Work in progress. Tested with Turbo 8.0.23 in Chromium, Firefox and WebKit.
 
+On a page with Turbo, it requires Turbo 8.0.23 or a later 8.x. Older versions are not supported.
+
 ## Playground
 
 To try the element, clone this repository and start the playground, a mailbox of 10,000 messages. It takes Node 24.2 or later and [pnpm](https://pnpm.io/installation).
@@ -278,7 +280,7 @@ Instead of refreshing through Turbo, you can also fetch the new order yourself a
 
 ## Known limits
 
-- Without `Turbo.morphElements`, which Turbo has from 8.0.14, the list still windows, fetches and reveals rows, and follows new `keys` and `version` that a script sets. But an update of a row in the DOM then replaces the row's contents: its child elements are built anew, so listeners on them are lost, and changes to the attributes of the row element itself are ignored until the row is next put in the DOM. A row is left alone while one of its controls has focus. If the list renders while a field has focus, updates wait until focus leaves the row, even if Shift+Tab moves focus to the row itself. Without that render, the next update can replace the field and discard the draft while the row itself has focus. To keep the draft in either case, put `data-turbo-virtual-pin` on the row while it is being edited. And `recover="auto"` cannot refresh the list.
+- Without Turbo, the list still windows, fetches and reveals rows, and follows new `keys` and `version` that a script sets. But an update of a row in the DOM then replaces the row's contents: its child elements are built anew, so listeners on them are lost, and changes to the attributes of the row element itself are ignored until the row is next put in the DOM. A row is left alone while one of its controls has focus. If the list renders while a field has focus, updates wait until focus leaves the row, even if Shift+Tab moves focus to the row itself. Without that render, the next update can replace the field and discard the draft while the row itself has focus. To keep the draft in either case, put `data-turbo-virtual-pin` on the row while it is being edited. And `recover="auto"` cannot refresh the list.
 - Turbo Streams that target the list or its rows are not supported yet. At the next render, a row that a stream appended is removed, one that it removed is back, and one that it replaced is morphed back to the HTML the element holds, unless the row has `data-turbo-virtual-pin`. A change to a row that stays, as by `update` or by `replace` with `method="morph"`, lasts at most until the row leaves the DOM.
 - CSS `gap` on the list, and `margin-top` or `margin-bottom` on rows, are not supported, as the element does not count them in the height of the list. Use padding inside the rows. For such a margin, also a negative one that makes the borders of rows overlap, the element warns once on the console.
 - `anchor="end"` works only when the element is its own scroller. With `scroller` set, it logs an error and behaves as `anchor="start"`.

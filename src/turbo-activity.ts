@@ -4,6 +4,7 @@ import type {
   TurboBeforeFetchResponseEvent,
   TurboGlobalEventHandlersEventMap,
 } from "@hotwired/turbo";
+import { pageTurbo } from "./page-turbo.ts";
 
 /**
  * Ms that something may take when no event is sure to follow. Too short a time can cut a
@@ -342,8 +343,7 @@ function isFrame(target: EventTarget | null): target is FrameElement {
 
 /** The application's own way of asking for confirmation, when it has set one. */
 function confirmMethod(): unknown {
-  // Read from the global, so that this file needs nothing else of the package.
-  return typeof Turbo === "undefined" ? undefined : Turbo.config.forms.confirm;
+  return pageTurbo()?.config.forms.confirm;
 }
 
 let activity: TurboActivity | undefined;

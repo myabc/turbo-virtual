@@ -23,7 +23,9 @@ updates:
       - dependency-name: "@tanstack/virtual-core"
     labels:
       - dependencies
-      # What is left changes nothing in the published package.
+      # What is left changes nothing in the published package, except for a new
+      # major version of Turbo, which is a peer dependency too: take the label off
+      # that one, and add a changeset.
       - skip changeset
 
   - package-ecosystem: npm

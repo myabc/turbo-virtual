@@ -1,5 +1,5 @@
-import type { MorphOptions, TurboGlobal } from "@hotwired/turbo";
-import { type PageTurbo, pageTurbo } from "./page-turbo.ts";
+import type { MorphOptions } from "@hotwired/turbo";
+import { pageTurbo } from "./page-turbo.ts";
 
 /** With options that Turbo hands on to Idiomorph, and that its types do not declare. */
 type IdiomorphOptions = MorphOptions & { ignoreActiveValue: boolean; restoreFocus: boolean };
@@ -18,11 +18,6 @@ function isField(element: Element | null): boolean {
   return element !== null && Element.prototype.matches.call(element, FIELD);
 }
 
-/** The one test for a morph: what may be updated, and how, have to agree on it. */
-function hasMorph(turbo: PageTurbo | undefined): turbo is TurboGlobal {
-  return typeof turbo?.morphElements === "function";
-}
-
 /**
  * Whether a focused control has to wait for focus to leave before its row can
  * update. Replacing the children would lose its draft. A morph can preserve
@@ -30,7 +25,7 @@ function hasMorph(turbo: PageTurbo | undefined): turbo is TurboGlobal {
  * Check each time as the page can load Turbo late.
  */
 export function focusHoldsUpdates(doc: Document): boolean {
-  return doc !== document || !hasMorph(pageTurbo());
+  return doc !== document || !pageTurbo();
 }
 
 /** Whether the row can take new content without losing a draft or an explicit pin. */
@@ -44,13 +39,13 @@ export function mayUpdate(row: HTMLElement): boolean {
 
 /**
  * Gives `row` the content of `next`: by a morph, which keeps the elements inside it, or by
- * replacing them when the page has none.
+ * replacing them when the page has no Turbo.
  *
  * @returns Whether a morph may have put another element in the place of `row`.
  */
 export function updateRow(row: HTMLElement, next: HTMLElement): boolean {
   const turbo = pageTurbo();
-  if (!hasMorph(turbo)) {
+  if (!turbo) {
     row.replaceChildren(...next.childNodes);
     return false;
   }
