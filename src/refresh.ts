@@ -64,8 +64,12 @@ export interface RefreshOptions {
   adopt: (list: Element) => void;
   /** Has the host state the count and the version that the list has, and not a proposal. */
   reflect: () => void;
-  /** Called when the new order counts, before the list takes its new height. */
-  onTakenOver: () => void;
+  /**
+   * Called when the new order counts, before the list takes its new height.
+   *
+   * @param released - Pinned rows that are not in it.
+   */
+  onTakenOver: (released: readonly string[]) => void;
   /** Called once a refresh has been taken over and rendered. */
   onRefreshed: (detail: RefreshDetail) => void;
   /** Whether the reader follows the end of a list that opens there. */
@@ -854,7 +858,7 @@ export class Refresh {
           position.restore(result.place);
         }
         staleList.refreshed();
-        options.onTakenOver();
+        options.onTakenOver(result.released);
         return !isSame;
       },
       () => {

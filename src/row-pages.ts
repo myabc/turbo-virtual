@@ -77,8 +77,11 @@ export interface RowPagesOptions {
   /**
    * Called when asking again for what was in dispute has ended: the list is up to date,
    * or stays out of date with nothing on its way that can show otherwise.
+   *
+   * @param missing - Rows that a lookup which was asked again says are not in the list,
+   * when that has shown the list to be up to date.
    */
-  onChecked?(): void;
+  onChecked?(missing?: readonly string[]): void;
 }
 
 /**
@@ -643,7 +646,7 @@ export class RowPages {
     // Again what cannot be: only another refresh helps. Anything else can be asked again,
     // also nobody being there to ask for now.
     else this.#check = result.status === "inconsistent" ? "none" : "owed";
-    this.#options.onChecked?.();
+    this.#options.onChecked?.(result.status === "located" ? result.missing : []);
     this.#options.onChange();
   }
 

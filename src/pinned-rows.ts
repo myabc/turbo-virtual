@@ -54,9 +54,14 @@ export class PinnedRows {
     return this.#keys;
   }
 
-  /** The rows that are pinned now, read from the DOM. Changes nothing. */
+  /**
+   * The rows that are pinned now, read from the DOM. Changes nothing. Also those that are
+   * kept without a place: they are not mounted, and must not be lost all the same.
+   */
   get current(): ReadonlySet<string> {
-    return this.#read();
+    const keys = pinnedKeys(this.#list, this.selector, true);
+    if (this.#held !== null) keys.add(this.#held);
+    return keys;
   }
 
   /** The row that focus is on its way to, whose position has to last until it is mounted. */
@@ -274,13 +279,18 @@ function hasMovedOn(doc: Document, record: FocusRecord): boolean {
   return active !== null && active !== doc.body && active !== record.element;
 }
 
-/** Keys of the rows of `list` that match `selector`. */
-function pinnedKeys(list: HTMLElement, selector: string): Set<string> {
+/**
+ * Keys of the rows of `list` that match `selector`.
+ *
+ * @param withUnplaced - Whether to count rows that are kept aside until somebody knows
+ * where they go. They stay without being mounted.
+ */
+function pinnedKeys(list: HTMLElement, selector: string, withUnplaced = false): Set<string> {
   const keys = new Set<string>();
   for (const row of list.children) {
-    // A placeholder that nobody knows the row of is no row to pin, nor is a row that is
-    // kept aside until somebody knows where it goes: it stays without being mounted.
-    const key = !isUnplaced(row) && row.matches(selector) ? keyOf(row) : undefined;
+    // A placeholder that nobody knows the row of is no row to pin.
+    const counts = withUnplaced || !isUnplaced(row);
+    const key = counts && row.matches(selector) ? keyOf(row) : undefined;
     if (key !== undefined) keys.add(key);
   }
   return keys;

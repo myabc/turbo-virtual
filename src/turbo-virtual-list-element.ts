@@ -537,7 +537,9 @@ export class TurboVirtualListElement extends HTMLElement {
       onError: (offset, error) => reportLoadError(this, { offset, error }),
       onLocateError: (keys, error) => reportLocateError(this, { keys, error }),
       // A reveal that waited to hear whether the list is up to date goes on, or ends.
-      onChecked: () => {
+      onChecked: (missing = []) => {
+        // Said to be gone by the very answer that shows the list to be up to date.
+        this.#dropUnplaced(missing);
         this.#position.lookUpAgain();
         this.#position.settleHopeless();
       },
@@ -632,8 +634,12 @@ export class TurboVirtualListElement extends HTMLElement {
       isPlaceholder: (row) => renderer.isPlaceholder(row),
       adopt: (next) => renderer.adoptAttributes(next),
       reflect: () => this.#reflect(),
-      // A morph of the host has turned it on again.
-      onTakenOver: () => this.#turnOffScrollAnchoring(),
+      onTakenOver: (released) => {
+        // Kept without a place, and not in the order that counts now.
+        this.#dropUnplaced(released);
+        // A morph of the host has turned it on again.
+        this.#turnOffScrollAnchoring();
+      },
       onRefreshed: (detail) => reportRefreshed(this, detail),
       followsEnd: () => this.#opensAtEnd && this.#position.isAtEdge,
       onError: (offset, error) => reportLoadError(this, { offset, error }),
@@ -815,11 +821,16 @@ export class TurboVirtualListElement extends HTMLElement {
     if (this.#running !== running) return;
     if (result.status === "failed") this.#hasUnplacedFailed = true;
     if (result.status !== "located") return;
-    for (const key of result.missing) {
+    this.#dropUnplaced(result.missing);
+    this.#window.render();
+  }
+
+  /** Takes out the rows among `keys` that are kept without a place: they are not in the list. */
+  #dropUnplaced(keys: Iterable<string>): void {
+    for (const key of keys) {
       this.#unplaced.get(key)?.remove();
       this.#unplaced.delete(key);
     }
-    this.#window.render();
   }
 
   /**

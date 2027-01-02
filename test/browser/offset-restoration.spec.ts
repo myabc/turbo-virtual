@@ -412,4 +412,77 @@ test.describe("a copy of the host with a pinned row", () => {
     expect(await draftRow(page, "row-9001")).toMatchObject({ value: "unsent draft" });
     expect(await errors()).toEqual([["row-9001"]]);
   });
+  for (const { name, change, index } of [
+    { name: "is found in an order that a refresh brings", change: "prepend", index: "9001" },
+    {
+      name: "is taken out when a refresh brings an order without it",
+      change: "remove",
+      index: null,
+    },
+  ] as const) {
+    test(`a row that is still asked for ${name}`, async ({ page }) => {
+      const { admin, list, row } = await openWithDraft(page, { locate: true });
+      const before = (await admin("state")).lookups;
+      await admin("holdlookups");
+      await copy(list);
+      await expect.poll(async () => (await admin("state")).lookups - before).toBe(1);
+      const kept = await row("row-9001").elementHandle();
+      // Another order, while nobody knows yet where the row was in the one before.
+      await admin(change, change === "remove" ? { id: "row-9001" } : {});
+      const refreshed = list.evaluate(async (host: TurboVirtualListElement) => {
+        return (await host.refresh()).status;
+      });
+      // Asked of the new order, as any row that must not be lost is.
+      await expect.poll(async () => (await admin("state")).lookups - before).toBe(2);
+      await admin("releaselookups");
+      expect(await refreshed).toBe("committed");
+      if (index === null) {
+        await expect(row("row-9001")).toHaveCount(0);
+        return;
+      }
+      await expect(row("row-9001")).toHaveAttribute("data-index", index);
+      expect(await draftRow(page, "row-9001")).toMatchObject({ value: "unsent draft" });
+      expect(await row("row-9001").evaluate((element, old) => element === old, kept)).toBe(true);
+    });
+  }
+
+  test("a row that the list is told to be gone, as what showed it to be stale is asked again, is taken out", async ({
+    page,
+  }) => {
+    const { list, row } = await openWithDraft(page, { locate: true });
+    const { count, version } = await list.evaluate((host: TurboVirtualListElement) => ({
+      count: host.count,
+      version: host.version,
+    }));
+    const answer = (version: string | null, entry: string) =>
+      `<turbo-virtual-list count="${count}" version="${version}"><template data-turbo-virtual-locate>
+        <data value="row-9001" ${entry}></data></template></turbo-virtual-list>`;
+    let lookups = 0;
+    await page.route(
+      (url) => url.searchParams.has("locate"),
+      async (route) => {
+        // First of another version, by which the list is out of date. Then of its own,
+        // with the row gone.
+        const body =
+          ++lookups === 1
+            ? answer("another", 'data-index="9000"')
+            : answer(version, "data-missing");
+        await route.fulfill({ contentType: "text/html", body });
+      },
+    );
+    await copy(list);
+    await expect
+      .poll(() => list.evaluate((host: TurboVirtualListElement) => host.stale))
+      .toBe(true);
+    expect(await draftRow(page, "row-9001")).toMatchObject({ shown: false });
+    // The order that the list has, stated anew: what showed it to be stale is asked again.
+    expect(
+      await list.evaluate(async (host: TurboVirtualListElement) => (await host.refresh()).status),
+    ).toBe("committed");
+    await expect
+      .poll(() => list.evaluate((host: TurboVirtualListElement) => host.stale))
+      .toBe(false);
+    expect(lookups).toBe(2);
+    await expect(row("row-9001")).toHaveCount(0);
+  });
 });
