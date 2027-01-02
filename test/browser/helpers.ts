@@ -190,9 +190,12 @@ export async function openList(page: Page, options: ListOptions = {}): Promise<F
         list.evaluate((host: TurboVirtualListElement) => ({
           count: host.count,
           version: host.version,
-          rows: [...host.querySelectorAll(":scope > [data-turbo-virtual-list] > [id]")].map(
-            (row) => [row.id, Number(row.getAttribute("data-index"))] as const,
-          ),
+          // Not a row that is kept until somebody knows where it goes: it has no place.
+          rows: [
+            ...host.querySelectorAll(
+              ":scope > [data-turbo-virtual-list] > [id]:not([data-turbo-virtual-unplaced])",
+            ),
+          ].map((row) => [row.id, Number(row.getAttribute("data-index"))] as const),
         }));
       await expect
         .poll(async () => {

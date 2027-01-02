@@ -212,3 +212,122 @@ test("a copy of the host knows nothing of where the rows of the original were", 
   await fixture.expectKeysMatchServer();
   expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(false);
 });
+
+test.describe("a copy of the host with a pinned row", () => {
+  /** Puts a copy in the place of the host, as a snapshot of the page does. */
+  const copy = (list: Fixture["list"]) =>
+    list.evaluate((host) => host.replaceWith(host.cloneNode(true)));
+
+  /** Whether the draft's row is in the list, shown, and what is typed in it. */
+  const draftRow = (page: Page, id: string) =>
+    page.evaluate((id) => {
+      const row = document.getElementById(id);
+      if (!row) return null;
+      return {
+        shown: row.getClientRects().length > 0,
+        index: row.getAttribute("data-index"),
+        value: row.querySelector("input")!.value,
+      };
+    }, id);
+
+  test("keeps a row of the page it opens with, and shows it once that page says where it is", async ({
+    page,
+  }) => {
+    const { admin, list, row } = await openList(page, cards);
+    await row("row-2").locator("input").fill("unsent draft");
+    await row("row-2").evaluate((element) => {
+      element.setAttribute("data-turbo-virtual-pin", "");
+      // The page's own, which is not the list's to lose.
+      (element as HTMLElement).style.display = "grid";
+    });
+    await admin("hold");
+    await copy(list);
+    // And a copy of that copy, as a snapshot that is taken while the row still waits.
+    await copy(list);
+    await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+    await frames(page);
+    // There, and out of the way: nobody knows yet that it is the second row.
+    expect(await draftRow(page, "row-2")).toEqual({
+      shown: false,
+      index: null,
+      value: "unsent draft",
+    });
+    const kept = await row("row-2").elementHandle();
+    // Nothing else of the copy is taken for a row of the list until its page has come.
+    await expect(page.locator("#rows > [id]:not([data-turbo-virtual-unplaced])")).toHaveCount(0);
+
+    await admin("release");
+    await expect(row("row-2")).toHaveAttribute("data-index", "1");
+    expect(await draftRow(page, "row-2")).toEqual({
+      shown: true,
+      index: "1",
+      value: "unsent draft",
+    });
+    expect(await row("row-2").evaluate((element, old) => element === old, kept)).toBe(true);
+    await expect(row("row-1").locator(".t")).toHaveText("cards row-1 rev 0");
+    await expect(row("row-2")).toHaveAttribute("style", /display: grid;/);
+    await expect(row("row-2")).not.toHaveAttribute("data-turbo-virtual-unplaced");
+  });
+
+  test("asks where a row far from the reader is, and keeps it there", async ({ page }) => {
+    const { list, row } = await openWithDraft(page, { locate: true });
+    const lookups: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.searchParams.has("locate")) lookups.push(url.searchParams.getAll("locate").join());
+    });
+    await copy(list);
+    await expect(row("row-9001")).toHaveAttribute("data-index", "9000");
+    expect(lookups).toEqual(["row-9001"]);
+    expect(await draftRow(page, "row-9001")).toMatchObject({ value: "unsent draft" });
+    // Where the reader is, the pages are asked for as for any list.
+    await expect(row("row-1").locator(".t")).toHaveText("cards row-1 rev 0");
+    expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(false);
+  });
+
+  test("without lookup, keeps it until the reader comes to its page", async ({ page }) => {
+    const { list, row } = await openWithDraft(page);
+    await copy(list);
+    await expect(row("row-1").locator(".t")).toHaveText("cards row-1 rev 0");
+    await frames(page);
+    expect(await draftRow(page, "row-9001")).toEqual({
+      shown: false,
+      index: null,
+      value: "unsent draft",
+    });
+    const kept = await row("row-9001").elementHandle();
+    await scrollTo(list, 9000);
+    await expect(row("row-9001")).toHaveAttribute("data-index", "9000");
+    expect(await draftRow(page, "row-9001")).toMatchObject({ shown: true, value: "unsent draft" });
+    expect(await row("row-9001").evaluate((element, old) => element === old, kept)).toBe(true);
+  });
+
+  test("a lookup that fails is made once more, told of once, and asked again by retry()", async ({
+    page,
+  }) => {
+    const { admin, list, row } = await openWithDraft(page, { locate: true });
+    await page.evaluate(() => {
+      Object.assign(window, { locateErrors: [] });
+      document.addEventListener("turbo-virtual:locate-error", (event) => {
+        (window as unknown as { locateErrors: string[][] }).locateErrors.push([
+          ...event.detail.keys,
+        ]);
+      });
+    });
+    const errors = () =>
+      page.evaluate(() => (window as unknown as { locateErrors: string[][] }).locateErrors);
+    const before = (await admin("state")).lookups;
+    await admin("faillookups", { count: 2 });
+    await copy(list);
+    await expect.poll(errors).toEqual([["row-9001"]]);
+    expect((await admin("state")).lookups - before).toBe(2);
+    // The pages come all the same, and the row waits.
+    await expect(row("row-1").locator(".t")).toHaveText("cards row-1 rev 0");
+    expect(await draftRow(page, "row-9001")).toMatchObject({ shown: false, index: null });
+
+    await list.evaluate((host: TurboVirtualListElement) => host.retry());
+    await expect(row("row-9001")).toHaveAttribute("data-index", "9000");
+    expect(await draftRow(page, "row-9001")).toMatchObject({ value: "unsent draft" });
+    expect(await errors()).toEqual([["row-9001"]]);
+  });
+});

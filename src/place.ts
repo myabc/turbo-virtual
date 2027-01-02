@@ -1,4 +1,4 @@
-import { keyOf } from "./renderer.ts";
+import { isUnplaced, keyOf } from "./renderer.ts";
 import type { Scroller } from "./scroller.ts";
 
 /** Where the reader is: a row, and how far it is scrolled past. */
@@ -25,6 +25,8 @@ export const TOLERANCE = 0.501;
 export function readPlace(list: HTMLElement, scroller: Scroller): ReaderPlace | null {
   const { top: edge, zoom } = scroller;
   for (const row of list.children) {
+    // Nowhere on the screen, and nowhere in the order that anybody knows of.
+    if (isUnplaced(row)) continue;
     const { top, bottom } = row.getBoundingClientRect();
     if ((bottom - edge) / zoom <= TOLERANCE) continue;
     const offset = (edge - top) / zoom;

@@ -33,6 +33,40 @@ const LAYOUT = ["box-sizing", ...PADDING];
 // Marks a list that a renderer has rendered: what is in it is not the server's slice.
 const RENDERED = "data-turbo-virtual-rendered";
 
+// Marks a row that is kept in the list while nobody knows where in the order it is, with
+// the `display` of its own style for a value. An attribute, so that a snapshot of the
+// page has the row as hidden as the page had it, and can show it as it was.
+const UNPLACED = "data-turbo-virtual-unplaced";
+
+/** Whether `row` is kept in the list without a place in it: see {@link setAside}. */
+export function isUnplaced(row: Element): boolean {
+  return row.hasAttribute(UNPLACED);
+}
+
+/**
+ * Keeps `row` in the list, hidden and out of its flow, until {@link bringBack}: it holds
+ * what must not be lost, and nobody knows yet where in the order it is. No renderer
+ * takes it out or counts it meanwhile.
+ */
+export function setAside(row: HTMLElement): void {
+  if (isUnplaced(row)) return;
+  const { style } = row;
+  const priority = style.getPropertyPriority("display");
+  row.setAttribute(UNPLACED, `${style.getPropertyValue("display")}${priority && " !important"}`);
+  style.setProperty("display", "none", "important");
+}
+
+/** Shows a row again that was {@link setAside}, as its own style would have it. */
+export function bringBack(row: HTMLElement): void {
+  const own = row.getAttribute(UNPLACED);
+  if (own === null) return;
+  row.removeAttribute(UNPLACED);
+  const value = own.replace(/ !important$/, "");
+  if (value === "") row.style.removeProperty("display");
+  else row.style.setProperty("display", value, own === value ? "" : "important");
+  if (row.getAttribute("style") === "") row.removeAttribute("style");
+}
+
 const placeholderKeys = new WeakMap<Element, string>();
 /** Where a placeholder stands that nobody knows the row of, and in which order that was. */
 const placeholderPositions = new WeakMap<Element, { index: number; order: number }>();
@@ -268,6 +302,8 @@ export class Renderer {
     const vacated = new Set<number>();
     for (const row of this.#rows()) {
       if (signal.aborted) break;
+      // Kept for what is in it, until somebody knows where it goes.
+      if (isUnplaced(row)) continue;
       const key = keyOf(row);
       const position = key === undefined ? placeholderPositions.get(row) : undefined;
       // One from a snapshot, or from another order, stands for nothing.

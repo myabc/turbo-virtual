@@ -1,5 +1,5 @@
 import { captureFocus, type FocusRecord, focusRow, restoreFocus, rowOf } from "./focus.ts";
-import { keyOf } from "./renderer.ts";
+import { isUnplaced, keyOf } from "./renderer.ts";
 import { focusHoldsUpdates } from "./row-update.ts";
 
 export const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
@@ -278,8 +278,9 @@ function hasMovedOn(doc: Document, record: FocusRecord): boolean {
 function pinnedKeys(list: HTMLElement, selector: string): Set<string> {
   const keys = new Set<string>();
   for (const row of list.children) {
-    // A placeholder that nobody knows the row of is no row to pin.
-    const key = row.matches(selector) ? keyOf(row) : undefined;
+    // A placeholder that nobody knows the row of is no row to pin, nor is a row that is
+    // kept aside until somebody knows where it goes: it stays without being mounted.
+    const key = !isUnplaced(row) && row.matches(selector) ? keyOf(row) : undefined;
     if (key !== undefined) keys.add(key);
   }
   return keys;

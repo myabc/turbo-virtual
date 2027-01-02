@@ -13,7 +13,7 @@ import { DEFAULT_PIN, PinnedRows } from "./pinned-rows.ts";
 import type { Place } from "./place.ts";
 import { ReaderPosition, type RevealOptions } from "./reader-position.ts";
 import { Refresh, type RefreshResult } from "./refresh.ts";
-import { parseRow, Renderer } from "./renderer.ts";
+import { bringBack, isUnplaced, parseRow, Renderer, setAside } from "./renderer.ts";
 import type { RowLocation } from "./row-order.ts";
 import { RowPages, type Staleness } from "./row-pages.ts";
 import { RowWindow } from "./row-window.ts";
@@ -105,6 +105,14 @@ export class TurboVirtualListElement extends HTMLElement {
   #broughtFor: string | null = null;
   /** Whether `locate` has changed since the host was last acted on. */
   #isLocateChanged = false;
+  /**
+   * Rows of a list that came rendered, as a snapshot of the page has it, which are kept
+   * in it though nobody knows where in the order they are: they are pinned, and can hold
+   * what the reader typed. Each is shown once a page or a lookup says where it goes.
+   */
+  #unplaced = new Map<string, HTMLElement>();
+  /** Whether the lookup of those rows has failed, so that `retry()` makes it again. */
+  #hasUnplacedFailed = false;
   /** Whether the list starts for another `src` without rows that came along for it. */
   #startsWithoutSlice = false;
   /** Whether the element itself is writing `count` and `version`, which proposes nothing. */
@@ -243,6 +251,8 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#pages.retry();
     // A refresh that could not find its rows asks for them again.
     this.#refresh.retry();
+    // As do rows that are kept without a place: only those that still have none.
+    if (this.#running && this.#hasUnplacedFailed) void this.#locateUnplaced();
     if (this.#running) this.#window.render();
   }
 
@@ -406,6 +416,17 @@ export class TurboVirtualListElement extends HTMLElement {
       inline === null && left?.list === list && left.src === this.getAttribute("src") ? left : null;
     const { count, version } = resumed ?? markup;
     const isChanged = resumed !== null && (markup.count !== count || markup.version !== version);
+    // First of all: a rendered list that this element has not just left is a copy, and
+    // where its rows were is not known. Those that are pinned stay all the same.
+    this.#unplaced = new Map();
+    this.#hasUnplacedFailed = false;
+    for (const row of list.children as Iterable<HTMLElement>) {
+      if (renderer.isPlaceholder(row) || row.id === "") continue;
+      const isKept = isUnplaced(row) || (markup.isRendered && !resumed && row.matches(pin));
+      if (!isKept) continue;
+      setAside(row);
+      this.#unplaced.set(row.id, row);
+    }
     // Before anything else reads the rows: a snapshot of the page has our traces.
     renderer.clear();
     renderer.mark();
@@ -506,7 +527,11 @@ export class TurboVirtualListElement extends HTMLElement {
           if (signal.aborted) return;
           this.#pins.afterRender(rows);
         },
-        updatePins: () => this.#pins.update(),
+        updatePins: () => {
+          // Before the pinned rows are read: one that has a place now is one of them.
+          this.#placeUnplaced();
+          return this.#pins.update();
+        },
         pinnedKeys: () => this.#pins.staysMounted,
         keepsOffsetIn: (index) => this.#position.keepsOffsetIn(index),
         onScroll: (notice) => this.#position.onScroll(notice),
@@ -606,6 +631,7 @@ export class TurboVirtualListElement extends HTMLElement {
     // Its first render can have the application take the list out.
     if (signal.aborted) return;
     this.#pins.observe(signal);
+    void this.#locateUnplaced();
     const stale = resumed?.stale;
     if (stale) {
       // Not while the list starts: whoever hears of it can take the list out.
@@ -678,6 +704,43 @@ export class TurboVirtualListElement extends HTMLElement {
     if (focused !== null) yield focused;
     // For as long as a new order waits: what is brought over is told by where it was.
     yield* this.#refresh.keys();
+  }
+
+  /**
+   * Shows the rows that were kept without a place, as far as the order says by now where
+   * they go: the render that follows mounts each at its index, the very element. One that
+   * is no longer pinned, or was taken out of the list, is nothing to keep any more.
+   */
+  #placeUnplaced(): void {
+    for (const [key, row] of this.#unplaced) {
+      const isGone = row.parentElement !== this.#list;
+      if (!isGone && !row.matches(this.#pins.selector)) row.remove();
+      else if (isGone || this.#pages.order.indexOf(key) !== undefined) bringBack(row);
+      else continue;
+      this.#unplaced.delete(key);
+    }
+  }
+
+  /**
+   * Asks the source where the rows are that are kept without a place, when it can look
+   * rows up. One that is not in the list is taken out: only that answer says so. A lookup
+   * that fails is made once more and then told of; the pages come all the same, and can
+   * say where a row is as well.
+   */
+  async #locateUnplaced(): Promise<void> {
+    const running = this.#running;
+    const pages = this.#pages;
+    if (!running || this.#unplaced.size === 0 || !pages.canLocate) return;
+    this.#hasUnplacedFailed = false;
+    const result = await pages.locate(this.#unplaced.keys(), running.signal, { retries: 1 });
+    if (this.#running !== running) return;
+    if (result.status === "failed") this.#hasUnplacedFailed = true;
+    if (result.status !== "located") return;
+    for (const key of result.missing) {
+      this.#unplaced.get(key)?.remove();
+      this.#unplaced.delete(key);
+    }
+    this.#window.render();
   }
 
   /**
@@ -889,7 +952,8 @@ export class TurboVirtualListElement extends HTMLElement {
       }
     }
     const scroller = Scroller.of(this);
-    return { ...attributes, list, scroller, renderer, inline, kept, src: this.#hostSource(src) };
+    const source = this.#hostSource(src);
+    return { ...attributes, list, scroller, renderer, inline, kept, isRendered, src: source };
   }
 
   /**
