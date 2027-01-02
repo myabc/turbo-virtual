@@ -1102,6 +1102,54 @@ test.describe("what showed the list to be out of date is asked again", () => {
     await expect.poll(() => stale(list)).toBe(false);
   });
 
+  test("by the one lookup, for a reveal whose lookup it was, which moves nobody until then", async ({
+    page,
+  }) => {
+    // With the page refreshed for a list that is out of date: the reveal waits for that.
+    const fixture = await openList(page, { ...cards, recover: true });
+    const { list, row } = fixture;
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const calls: string[][] = [];
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      host.source = {
+        load: (request) => server.load(request),
+        async locate(request) {
+          calls.push([...request.keys]);
+          const answer = await server.locate!(request);
+          // The first is of another version: the list is out of date by it.
+          if (calls.length === 1) return { ...answer, version: "another" };
+          await held;
+          return answer;
+        },
+      };
+      await frames(5);
+      const top = host.scrollTop;
+      const revealed = host.reveal("row-900");
+      // The page is refreshed, and states the order that the list has.
+      while (calls.length < 2) await frames(1);
+      await frames(10);
+      const during = { calls: calls.length, isMoved: host.scrollTop !== top, stale: host.stale };
+      release();
+      const found = await revealed;
+      return { during, calls, found: found?.id, stale: host.stale };
+    });
+    expect(result).toEqual({
+      // Asked again once, as what showed the list to be stale: not by the reveal as well.
+      during: { calls: 2, isMoved: false, stale: true },
+      calls: [["row-900"], ["row-900"]],
+      found: "row-900",
+      stale: false,
+    });
+    await expect(row("row-900")).toBeInViewport();
+  });
+
   test("not of another source, when it was the host that stated what cannot be", async ({
     page,
   }) => {

@@ -842,7 +842,9 @@ export class Refresh {
         pins.carry(
           result.focus !== null && carried ? { key: result.focus, record: carried.record } : null,
         );
-        if (result.reveal === "found") {
+        // Not in a list that is still out of date: where its row is said to be is for
+        // what is asked again to confirm, and nobody is moved there until then.
+        if (result.reveal === "found" && !pages.isStale) {
           position.resumeReveal();
         } else if (isSame && position.awaitingKey !== null) {
           // Nothing was found for it, as nothing has moved: it asks again for itself.

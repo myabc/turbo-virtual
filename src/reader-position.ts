@@ -32,6 +32,11 @@ interface Reveal {
   isAwaiting: boolean;
   /** Whether the lookup has ended without an answer, as it showed the list to be stale. */
   isLookedUp: boolean;
+  /**
+   * Whether it has heard that the list is stale, and waits for that to be put right: so
+   * from the first such answer on, also while its row is asked for once more.
+   */
+  waitsForList: boolean;
   /** Aborts the lookup when the reveal ends before it does. */
   lookup: AbortController;
   /** Looks the row up, for a reveal that began with nobody knowing where it is. */
@@ -263,6 +268,7 @@ export class ReaderPosition {
       resolve: () => {},
       isAwaiting: lookup !== undefined,
       isLookedUp: false,
+      waitsForList: false,
       lookup: new AbortController(),
     };
     const revealed = new Promise<HTMLElement | null>((resolve) => {
@@ -310,6 +316,7 @@ export class ReaderPosition {
       // The list is out of date: a refresh that is to come can tell where the row is, and
       // has the reveal go on then. Without one there is nothing to wait for.
       reveal.isLookedUp = true;
+      reveal.waitsForList = true;
       this.settleHopeless();
     } else this.release();
   }
@@ -364,7 +371,7 @@ export class ReaderPosition {
    */
   endWait(): void {
     const reveal = this.#reveal;
-    if (reveal?.isAwaiting && reveal.isLookedUp) this.release();
+    if (reveal?.isAwaiting && reveal.waitsForList) this.release();
     else this.settleHopeless();
   }
 

@@ -40,6 +40,7 @@ function setup() {
     isWhereListPutIt: false,
     noteReaderScroll: vi.fn(),
   };
+  const stop = new AbortController();
   const reader = new ReaderPosition({
     window: rowWindow as unknown as ReaderPositionOptions["window"],
     scroller: scroller as unknown as ReaderPositionOptions["scroller"],
@@ -56,9 +57,9 @@ function setup() {
     isHopeless: () => hopes.isHopeless,
     focusRow: vi.fn(),
     onRevealEnd,
-    signal: new AbortController().signal,
+    signal: stop.signal,
   });
-  return { reader, rowWindow, keys, scroller, children, onRevealEnd, hopes };
+  return { reader, rowWindow, keys, scroller, children, onRevealEnd, hopes, stop };
 }
 
 describe("ReaderPosition", () => {
@@ -251,16 +252,31 @@ describe("a reveal of a row that the list has not seen", () => {
     expect(reader.awaitingKey).toBe("z");
     // Asked again, as a refresh has left the order as it was: that answer is not in yet.
     reader.lookUpAgain();
-    settle[1]!("stale");
     await turn();
     reader.endWait();
     expect(await revealed).toBeNull();
     // A late answer revives nothing, and moves nobody.
     keys.push("z");
+    settle[1]!("found");
+    await turn();
     reader.lookUpAgain();
     reader.resumeReveal();
     await turn();
     expect(rowWindow.scrollToIndex).not.toHaveBeenCalled();
+    expect(rowWindow.render).not.toHaveBeenCalled();
+  });
+
+  test("that waits for a stale list ends when that has taken too long, also once it was told again to wait", async () => {
+    const { reader } = setup();
+    const { look, settle } = lookup();
+    const revealed = reader.reveal("z", {}, look);
+    settle[0]!("stale");
+    await turn();
+    reader.lookUpAgain();
+    settle[1]!("stale");
+    await turn();
+    reader.endWait();
+    expect(await revealed).toBeNull();
   });
 
   test("whose row is still looked up for the first time is not ended for the time that a refresh has taken", async () => {
