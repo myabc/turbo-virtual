@@ -10,7 +10,7 @@ import {
   type VirtualizerOptions,
   windowScroll,
 } from "@tanstack/virtual-core";
-import type { RenderItem } from "./renderer.ts";
+import { isUnplaced, type RenderItem } from "./renderer.ts";
 import { RowHeights } from "./row-height.ts";
 import type { RowOrder } from "./row-order.ts";
 import type { Scroller } from "./scroller.ts";
@@ -303,7 +303,9 @@ export class RowWindow {
     // Lays the rows out, so that there is something to resize.
     virtualizer.getTotalSize();
     for (const row of this.#list.children) {
-      const index = row.id === "" ? undefined : order.indexOf(row.id);
+      // Not a row that is kept aside: it is hidden, and has no height to go by until the
+      // render that follows has shown it.
+      const index = row.id === "" || isUnplaced(row) ? undefined : order.indexOf(row.id);
       if (index === undefined) continue;
       const height = heights.measure(row as HTMLElement, () =>
         virtualizer.options.estimateSize(index),
