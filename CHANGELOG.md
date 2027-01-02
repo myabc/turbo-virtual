@@ -1,5 +1,45 @@
 # turbo-virtual
 
+## 0.3.0
+
+### Minor Changes
+
+- [#95](https://github.com/myabc/turbo-virtual/pull/95) [`fc2708d`](https://github.com/myabc/turbo-virtual/commit/fc2708d674a89acf51ed4f992d4b627301c4b0ca) Thanks [@myabc](https://github.com/myabc)! - **Breaking:** the list no longer takes the ids of all rows. Replace the `keys` attribute with `count`, the number of rows, and add `offset` where the rows in the markup do not begin the list. The `keys` property is gone; `count` and `version` are read-only properties now. An element that still has `keys` says so on the console and does not start.
+
+  **Breaking:** `src` is requested with `offset` and `limit`, and has to answer a `<turbo-virtual-list count="…" offset="…" version="…">` with the rows in a `<template data-turbo-virtual-list>`, or in the list element itself. A response of bare rows counts as a failure, and the `X-Turbo-Virtual-Version` header is no longer read. A custom `source` answers `{ rows, count, offset, version }`, with a `version` that is a string and not empty.
+
+  New: with the `locate` attribute, or a `locate` function on a custom `source`, the list looks rows up by their ids. `reveal()` then reaches rows that have not been loaded, and a refresh that changes the order keeps a row that is pinned or has focus. Without it such a refresh waits until the row is let go of.
+
+  New: `refresh()` has the list take over the order that the server has now, without Turbo, and answers `{ status }`: `"committed"`, `"superseded"`, `"disconnected"` or `"failed"`. `turbo-virtual:refreshed` is fired when a refresh has been taken over, and `turbo-virtual:locate-error` when a lookup has failed. `HttpPageSource` takes a second argument, `{ locate }`.
+
+  See "Migrating from `keys`" in the README.
+
+- [#92](https://github.com/myabc/turbo-virtual/pull/92) [`4d528fe`](https://github.com/myabc/turbo-virtual/commit/4d528fe34fedd96589f2159a893eb1164491ad07) Thanks [@myabc](https://github.com/myabc)! - The `estimate` attribute is now `estimated-height`. The old name is no longer read: a list that still sets it falls back to 88 px for a row that has not been measured. Rename the attribute in the server's markup.
+
+- [#85](https://github.com/myabc/turbo-virtual/pull/85) [`555fab4`](https://github.com/myabc/turbo-virtual/commit/555fab4abc41cba1f988d7cff2b94a1e4db8c346) Thanks [@myabc](https://github.com/myabc)! - On a page with Turbo, the list now requires Turbo 8.0.23 or a later 8.x. The package says so with an optional peer dependency on `@hotwired/turbo`. Older versions are no longer supported. A page without Turbo works as before.
+
+### Patch Changes
+
+- [#84](https://github.com/myabc/turbo-virtual/pull/84) [`68e936f`](https://github.com/myabc/turbo-virtual/commit/68e936f524caf2fa49c861aecbeecb7e11b1e6e4) Thanks [@myabc](https://github.com/myabc)! - A page from a custom `source` whose `version` is missing, or is neither a string nor `null`, now counts as a failure, and `turbo-virtual:error` says so. Before, it marked the list stale for good, and `reveal()` always answered `null`.
+
+- [#79](https://github.com/myabc/turbo-virtual/pull/79) [`a9c2988`](https://github.com/myabc/turbo-virtual/commit/a9c2988c9069ed90c18812736f4625c51a6bba41) Thanks [@myabc](https://github.com/myabc)! - A list that a custom `source` moves or removes while a refresh is applied, from `load` or from the `abort` listener of a request, no longer ends a `reveal()` in another list of the same scroller, or one begun in the moved list itself.
+
+- [#81](https://github.com/myabc/turbo-virtual/pull/81) [`3e91091`](https://github.com/myabc/turbo-virtual/commit/3e910915ce87fcc794cfb8317cb2f7864610510c) Thanks [@myabc](https://github.com/myabc)! - A list that the application moves or removes during a render, for example as one of its rows connects or is focused, no longer shows rows of where it was, throws, or leaves listeners on an outer scroller. Once removed it no longer requests rows for that render.
+
+- [#81](https://github.com/myabc/turbo-virtual/pull/81) [`fced46a`](https://github.com/myabc/turbo-virtual/commit/fced46a82003e3a01fc0ae38969b9327842ad2b1) Thanks [@myabc](https://github.com/myabc)! - `reveal()` now resolves with `null` when the list is moved or removed as it catches up with scrolling. Before, its promise never settled.
+
+- [#81](https://github.com/myabc/turbo-virtual/pull/81) [`7713168`](https://github.com/myabc/turbo-virtual/commit/77131682fdcf3bb89fe43102aad9cc2f4dc5a185) Thanks [@myabc](https://github.com/myabc)! - A list that is taken out during its first render no longer leaves observers behind.
+
+- [#76](https://github.com/myabc/turbo-virtual/pull/76) [`917b07a`](https://github.com/myabc/turbo-virtual/commit/917b07a8d8a17f83c8ce160644d64d727d2beef1) Thanks [@myabc](https://github.com/myabc)! - A pinned editor now keeps its draft when a list is hidden while the page lacks focus and then shown and refreshed. This fix was verified in Chromium only.
+
+- [#78](https://github.com/myabc/turbo-virtual/pull/78) [`e11e8e7`](https://github.com/myabc/turbo-virtual/commit/e11e8e7fe6107388f79e7e99713127bf0fc4a762) Thanks [@myabc](https://github.com/myabc)! - A list moved into a same-origin iframe now keeps drafts in focused inputs and editable rows with or without Turbo. The edited row waits for focus to leave before updating. Other rows still update immediately.
+
+- [#91](https://github.com/myabc/turbo-virtual/pull/91) [`97eac97`](https://github.com/myabc/turbo-virtual/commit/97eac976d0aee2e6a65c218409eabaa23565e6ed) Thanks [@myabc](https://github.com/myabc)! - When a list resets its page requests, a custom `source` can start new requests from an `abort` listener without the same reset canceling them.
+
+- [#82](https://github.com/myabc/turbo-virtual/pull/82) [`664194b`](https://github.com/myabc/turbo-virtual/commit/664194b110625d725cb30265a7d12683dc6d1455) Thanks [@myabc](https://github.com/myabc)! - Keep the reader's place when rows above the viewport finish loading during a scroll event.
+
+- [#81](https://github.com/myabc/turbo-virtual/pull/81) [`e8e543f`](https://github.com/myabc/turbo-virtual/commit/e8e543fd79e58b013d4d333ea6e637cd6f7f5b2c) Thanks [@myabc](https://github.com/myabc)! - `reveal()` on a stale list no longer resolves with `null` when the source, as it is asked for the row, sets another `source` or invalidates the row. It waits for the rows that are then requested.
+
 ## 0.2.1
 
 ### Patch Changes
