@@ -49,6 +49,8 @@ interface List {
   /** Pages asked for with a validator, and of those the ones that still held. */
   conditional: number;
   unchanged: number;
+  /** The same for each offset apart, with all that were asked for while pages may be kept. */
+  kept: Record<string, { asked: number; conditional: number }>;
 }
 
 const lists = new Map<string, List>();
@@ -74,6 +76,7 @@ function createList(kind: Kind, count = KINDS[kind].count, prefix = ""): List {
     cacheable: false,
     conditional: 0,
     unchanged: 0,
+    kept: {},
   };
 }
 
@@ -371,6 +374,8 @@ export interface AdminReply {
   /** Pages asked for with a validator, and of those the ones that had not changed. */
   conditional: number;
   unchanged: number;
+  /** For each offset asked for while pages may be kept: how often, and with a validator. */
+  kept: Record<string, { asked: number; conditional: number }>;
   html?: string;
 }
 
@@ -486,6 +491,7 @@ function admin(params: URLSearchParams): AdminReply {
     heldLookups: list.heldLookups.length,
     conditional: list.conditional,
     unchanged: list.unchanged,
+    kept: structuredClone(list.kept),
     html,
   };
 }
@@ -568,7 +574,12 @@ ${rowsHtml(list, offset, limit, shapeOf(params), q)}
     headers["Cache-Control"] = "private, max-age=3600";
     headers["ETag"] = etag;
     const known = request.headers["if-none-match"];
-    if (known !== undefined) list.conditional++;
+    const at = (list.kept[params.get("offset") ?? "lookup"] ??= { asked: 0, conditional: 0 });
+    at.asked++;
+    if (known !== undefined) {
+      list.conditional++;
+      at.conditional++;
+    }
     if (known === etag) {
       list.unchanged++;
       status = 304;

@@ -478,6 +478,11 @@ test("a page that the browser has kept is checked with the server each time it i
   const { admin, list, row } = fixture;
   // Kept for an hour from here on, each with a validator of its content.
   await admin("cacheable");
+  const urls = new Map<string, string>();
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/rows") urls.set(url.searchParams.get("offset") ?? "", request.url());
+  });
   await list.evaluate((host) => {
     host.scrollTop = 500 * 88;
   });
@@ -486,11 +491,23 @@ test("a page that the browser has kept is checked with the server each time it i
     host.scrollTop = 1000 * 88;
   });
   await expect(row("row-1005").locator(".t")).toHaveText("cards row-1005 rev 0");
-  const before = await admin("state");
 
   // Neither changes the order, so nothing but the server can tell.
   await admin("bump", { id: "row-505" });
   await admin("bump", { id: "row-1005" });
+  // Playwright's WebKit keeps no page for `fetch`, with or without the cache mode: there
+  // the server is asked either way, and only that it is asked can be shown.
+  const keeps = browserName !== "webkit";
+  for (const [offset, id] of [
+    ["500", "row-505"],
+    ["1000", "row-1005"],
+  ] as const) {
+    // What a request that does not ask the server gets: the page from before the edit.
+    const body = await page.evaluate(async (url) => (await fetch(url)).text(), urls.get(offset)!);
+    expect(body.includes(`cards ${id} rev 0`), `offset ${offset} is kept`).toBe(keeps);
+  }
+  const before = (await admin("state")).kept;
+
   expect(
     await list.evaluate(async (host: TurboVirtualListElement) => (await host.refresh()).status),
   ).toBe("committed");
@@ -499,9 +516,13 @@ test("a page that the browser has kept is checked with the server each time it i
     host.scrollTop = 500 * 88;
   });
   await expect(row("row-505").locator(".t")).toHaveText("cards row-505 rev 1");
-  const after = await admin("state");
-  // Asked with what the browser had kept, and answered anew where that no longer held.
-  // Playwright's WebKit keeps no page for `fetch`, with or without the cache mode, so
-  // there it only shows that the rows are new.
-  if (browserName !== "webkit") expect(after.conditional).toBeGreaterThan(before.conditional);
+  const after = (await admin("state")).kept;
+  for (const offset of ["500", "1000"]) {
+    // Each was asked of the server again, with what the browser had kept of it.
+    expect(after[offset]!.asked, `offset ${offset} asked`).toBeGreaterThan(before[offset]!.asked);
+    if (!keeps) continue;
+    expect(after[offset]!.conditional, `offset ${offset} checked`).toBeGreaterThan(
+      before[offset]!.conditional,
+    );
+  }
 });
