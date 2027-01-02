@@ -394,6 +394,27 @@ describe("a reveal of a row that the list has not seen", () => {
     expect(await third).toBeNull();
   });
 
+  test("a reveal made as a restore gives the one before up keeps its place", async () => {
+    const { reader, scroller } = setup();
+    const { look, signals } = lookup();
+    const first = reader.reveal("z", {}, look);
+    let second: Promise<HTMLElement | null> | undefined;
+    signals[0]!.addEventListener("abort", () => {
+      second = reader.reveal("x", {}, look);
+    });
+    scroller.startSeeking.mockClear();
+    // A refresh has taken the row of the first out, and brings the reader back to theirs.
+    reader.restore({ key: "a", offset: 0 });
+    expect(await first).toBeNull();
+    // Called for after the restore began: the reveal is the later of the two.
+    expect(reader.awaitingKey).toBe("x");
+    expect(reader.isSeeking).toBe(false);
+    expect(scroller.startSeeking).toHaveBeenCalledTimes(1);
+    expect(signals[1]!.aborted).toBe(false);
+    reader.release();
+    expect(await second).toBeNull();
+  });
+
   test("a reader who scrolls ends it", async () => {
     const { reader, scroller } = setup();
     const { look, signals, settle } = lookup();
