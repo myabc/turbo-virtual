@@ -187,8 +187,10 @@ export class TurboVirtualListElement extends HTMLElement {
    * can be called from a listener of such an event.
    *
    * A list that is known to be stale answers no row, not even one that it shows, as the
-   * order of any row may be wrong. It answers null at once: call again after the
-   * application's own refresh. With `recover="auto"` the element's refresh comes first, and
+   * order of any row may be wrong, and moves nobody. It answers null at once: call again
+   * after the application's own refresh. Only while something is under way that can tell
+   * does the promise wait for it: a refresh, or the element asking again for what showed
+   * the list to be stale. With `recover="auto"` the element's refresh comes first, and
    * the answer is by the new order: the row where it is now, or null when it is gone. Null
    * too when `turbo-virtual:stale` is canceled, or the refresh does not help or takes over
    * 10 s.

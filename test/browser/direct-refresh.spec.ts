@@ -27,6 +27,8 @@ declare global {
       onAsked(nth: number): void;
       /** Set before a call of `refresh()`: its first page is the one that it reads. */
       skipsNext: boolean;
+      /** Whether the next page that is asked for is the one to answer wrongly. */
+      isArmed: boolean;
     };
   }
 }
@@ -742,6 +744,9 @@ test("a refresh whose pages state one version with two counts takes nothing over
     last.setAttribute("data-turbo-virtual-pin", "");
     return last.id;
   });
+  const draft = fixture.row(pinned).locator("input");
+  await draft.fill("unsent");
+  const field = await draft.elementHandle();
   await admin("append");
   await watchEvents(page);
   const result = await list.evaluate(async (host: TurboVirtualListElement) => {
@@ -771,7 +776,9 @@ test("a refresh whose pages state one version with two counts takes nothing over
   expect(result).toEqual({ status: "failed", reads: 3, stale: true });
   expect(await eventNames(page)).toEqual(["stale"]);
   expect(await committed(list)).toEqual(before);
-  await expect(fixture.row(pinned)).toBeAttached();
+  // The very field, with what was typed in it.
+  expect(await draft.evaluate((input, field) => input === field, field)).toBe(true);
+  await expect(draft).toHaveValue("unsent");
 });
 
 test.describe("what showed the list to be out of date is asked again", () => {
@@ -798,11 +805,14 @@ test.describe("what showed the list to be out of date is asked again", () => {
         },
         onAsked: () => {},
         skipsNext: false,
+        isArmed: false,
       };
       window.disputed = state;
       const source: PageSource = {
         async load(request) {
           if (state.offset === null) {
+            // Not the pages that the list asks for again as its source changes.
+            if (!state.isArmed) return server.load(request);
             state.offset = request.offset;
             return { ...(await server.load(request)), version: "another" };
           }
@@ -827,16 +837,25 @@ test.describe("what showed the list to be out of date is asked again", () => {
       };
       host.source = source;
     });
-    await frames(page);
+    await expect(fixture.row("row-300").locator("input")).toBeAttached();
+    await frames(page, 5);
     // Further down, where nothing is held.
     await list.evaluate((host) => {
+      window.disputed.isArmed = true;
       host.scrollTop += 6 * host.clientHeight;
     });
     await expect
       .poll(() => list.evaluate((host: TurboVirtualListElement) => host.stale))
       .toBe(true);
-    await frames(page);
+    // With the reader in that very page: its rows are wanted for the view as well.
+    await list.evaluate((host) => {
+      host.scrollTop = (window.disputed.offset! + 2) * 88;
+    });
+    await frames(page, 5);
+    const inView = list.locator(`#rows > [data-index="${await disputedOffset(page)}"]`);
+    await expect(inView).toBeAttached();
   }
+  const disputedOffset = (page: Page) => page.evaluate(() => window.disputed.offset!);
   const disputed = (page: Page) =>
     page.evaluate(() => {
       const { asked, open, mostOpen } = window.disputed;
@@ -861,17 +880,21 @@ test.describe("what showed the list to be out of date is asked again", () => {
     await watchEvents(page);
     expect(await refreshHeld(list)).toBe("committed");
     await frames(page, 5);
+    // Still in view: asked for as a page of the view, which every refresh has fetched
+    // again, and as the check.
+    const top = `#rows > [data-index="${(await disputedOffset(page)) + 2}"]`;
+    await expect(list.locator(top)).toBeInViewport();
     expect(await disputed(page)).toEqual({ asked: 1, open: 1, mostOpen: 1 });
     expect(await stale(list)).toBe(true);
 
     // A row that is held, and known to be where it was: that is what is in doubt.
-    const top = await list.evaluate((host) => host.scrollTop);
+    const scrolled = await list.evaluate((host) => host.scrollTop);
     await list.evaluate((host: TurboVirtualListElement) => {
       window.refreshLog = [];
       void host.reveal("row-300").then((found) => window.refreshLog.push(found?.id ?? "null"));
     });
     await frames(page, 5);
-    expect(await list.evaluate((host) => host.scrollTop)).toBe(top);
+    expect(await list.evaluate((host) => host.scrollTop)).toBe(scrolled);
     expect(await page.evaluate(() => window.refreshLog)).toEqual([]);
 
     await page.evaluate(() => window.disputed.release());

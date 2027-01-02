@@ -255,19 +255,33 @@ test("an endpoint and an order stated together are asked of once, for the order 
 }) => {
   const { list } = await open(page, { n: 2000, pageSize: 20 });
   const lookups: string[] = [];
-  page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (url.searchParams.has("locate")) lookups.push(url.searchParams.getAll("locate").join());
-  });
-  await list.evaluate(async (host: TurboVirtualListElement) => {
+  // Answered for the order that is stated last: only that one can be taken over by it.
+  await page.route(
+    (url) => url.searchParams.has("locate"),
+    async (route) => {
+      lookups.push(new URL(route.request().url()).searchParams.getAll("locate").join());
+      await route.fulfill({
+        contentType: "text/html",
+        body: `<turbo-virtual-list count="2000" version="c"><template data-turbo-virtual-locate>
+          <data value="row-2" data-index="1"></data></template></turbo-virtual-list>`,
+      });
+    },
+  );
+  const refreshed = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const versions: string[] = [];
+    host.addEventListener("turbo-virtual:refreshed", () => versions.push(host.version!));
     document.getElementById("row-2")!.setAttribute("data-turbo-virtual-pin", "");
     host.setAttribute("version", "b");
     for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
     host.setAttribute("locate", "");
     host.setAttribute("version", "c");
-    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    for (let i = 0; i < 10; i++) await new Promise(requestAnimationFrame);
+    return versions;
   });
-  await expect.poll(() => lookups).toEqual(["row-2"]);
+  expect(lookups).toEqual(["row-2"]);
+  // And it is that order which the one lookup has the list take over.
+  expect(refreshed).toEqual(["c"]);
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.version)).toBe("c");
 });
 
 test("a list that could not start for another src starts without the old offset once it can", async ({
