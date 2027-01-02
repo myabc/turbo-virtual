@@ -533,6 +533,13 @@ export class TurboVirtualListElement extends HTMLElement {
     list.addEventListener("focusin", reconsider, { signal });
     list.addEventListener("focusout", reconsider, { signal });
     signal.addEventListener("abort", () => pinWatch.disconnect());
+    // A list that a script takes out or replaces says nothing on the host: this run ends
+    // all the same, and with it whatever was under way for the list that is gone.
+    const listWatch = new MutationObserver(() => {
+      if (this.#running && list.parentElement !== this) this.#queueUpdate();
+    });
+    listWatch.observe(this, { childList: true });
+    signal.addEventListener("abort", () => listWatch.disconnect());
     const disconnectTurbo = connectTurbo(this, list, {
       refreshStarting: () => {
         this.#isMorphed = true;

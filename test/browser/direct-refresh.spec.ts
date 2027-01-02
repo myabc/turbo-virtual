@@ -470,10 +470,6 @@ test.describe("how a call of refresh() ends", () => {
       await startRefresh(list);
       await expect.poll(() => held(fixture)).toBe(1);
       await list.evaluate(act);
-      // Another list in the element is seen as the element next acts on what has changed.
-      if (what === "another list in the element") {
-        await list.evaluate((host) => host.setAttribute("pin", "[data-turbo-virtual-pin]"));
-      }
       await expect.poll(() => results(page)).toEqual(["superseded"]);
       await admin("release");
       await frames(page, 5);
