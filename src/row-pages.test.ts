@@ -965,6 +965,20 @@ describe("RowPages check that something else gets in the way of", () => {
     expect(requests.slice(asked).map(({ offset }) => offset)).toContain(20);
   });
 
+  test("a call made as the list is told to be stale has the check made by stating the same order", async () => {
+    const { pages, requests, arrive, onStale } = setup();
+    const call = {};
+    // Whoever hears that the list is out of date calls `refresh()` for it.
+    onStale.mockImplementationOnce(() => pages.holdChecks(call));
+    await arrive(20, page(20, { version: "v8" }));
+    const asked = requests.length;
+    restate(pages, "direct");
+    pages.releaseChecks(call);
+    pages.startChecks();
+    // The contradiction is what the call answers: it was not reading when that came.
+    expect(requests.slice(asked).map(({ offset }) => offset)).toContain(20);
+  });
+
   test("what a refresh brings that cannot be leaves nothing to ask of a check held back", async () => {
     const { pages, requests } = await checking();
     const holder = {};

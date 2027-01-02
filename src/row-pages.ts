@@ -597,6 +597,9 @@ export class RowPages {
    */
   holdChecks(holder: object): void {
     this.#holders.add(holder);
+    // Another asking from here on, also where none was under way: a contradiction that
+    // whoever holds has just been told of came before it, and is what it answers.
+    this.#checkId++;
     this.#giveUpCheck();
   }
 
