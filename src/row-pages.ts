@@ -627,9 +627,16 @@ export class RowPages {
    * be under the version that it names, by what is held of that.
    *
    * @param offset - Of the page that `refresh()` asked for, when that is what brought it.
+   * @param positions - Where that page says its rows are. What is known to be otherwise
+   * is kept, for the answer that is asked again to be held against.
    */
-  dispute(reason: StaleDetail["reason"], origin: OrderOrigin = "host", offset = 0): void {
-    this.#contradict(reason, () => this.#disputeOf(origin, offset, []));
+  dispute(
+    reason: StaleDetail["reason"],
+    origin: OrderOrigin = "host",
+    offset = 0,
+    positions: readonly RowLocation[] = [],
+  ): void {
+    this.#contradict(reason, () => this.#disputeOf(origin, offset, positions));
   }
 
   /**

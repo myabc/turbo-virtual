@@ -11,7 +11,7 @@ import {
 } from "./preservation.ts";
 import type { ReaderPosition } from "./reader-position.ts";
 import { keyOf } from "./renderer.ts";
-import { OrderConflict, type SparseOrder } from "./row-order.ts";
+import { OrderConflict, type RowLocation, type SparseOrder } from "./row-order.ts";
 import type { RowPages } from "./row-pages.ts";
 import type { RowWindow } from "./row-window.ts";
 import type { Scroller } from "./scroller.ts";
@@ -701,7 +701,7 @@ export class Refresh {
           .slice(at + 1)
           .some(({ version, count }) => version === one.version && count !== one.count),
       );
-      if (differs) pages.dispute("rows", "direct", page.offset);
+      if (differs) pages.dispute("rows", "direct", page.offset, positionsOf(page));
       order = differs ? null : this.#stage(page);
       // Of the same list as the page at the end: a row that they hold is not gone.
       for (const earlier of passed) {
@@ -711,8 +711,9 @@ export class Refresh {
     } catch (error) {
       order = null;
       // A row in two places under one version is as little one list as two counts are.
-      if (error instanceof OrderConflict) pages.dispute("rows", "direct", page.offset);
-      else onError(offset, error);
+      if (error instanceof OrderConflict) {
+        pages.dispute("rows", "direct", page.offset, positionsOf(page));
+      } else onError(offset, error);
     }
     if (!this.#isLive(call)) return;
     if (!order) {
@@ -757,7 +758,9 @@ export class Refresh {
       return pages.stage(page.count, page.version, page.rows, page.offset, "direct");
     } catch (error) {
       if (error instanceof OrderConflict || page.version !== pages.version) throw error;
-      pages.dispute("rows", "direct", page.offset);
+      // With where the page says its rows are: what was known there is kept, as for a
+      // page that the list reads itself.
+      pages.dispute("rows", "direct", page.offset, positionsOf(page));
       return null;
     }
   }
@@ -1079,6 +1082,11 @@ export class Refresh {
     }
     return rows;
   }
+}
+
+/** Where a page says its rows are. */
+function positionsOf({ rows, offset }: Page): RowLocation[] {
+  return rows.map(({ key }, at) => ({ key, index: offset + at }));
 }
 
 /** Tells two readings of what there is to bring along apart. */

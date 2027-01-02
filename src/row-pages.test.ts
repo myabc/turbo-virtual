@@ -1002,6 +1002,26 @@ describe("RowPages check that something else gets in the way of", () => {
     expect(pages.staleness?.isOwed).toBe(true);
   });
 
+  test("what a refresh brings that cannot be is held against what was known where it says", async () => {
+    const { pages, arrive } = setup();
+    await arrive(0, page(0));
+    // A page of `refresh()` that has a row twice, under the version that is held.
+    pages.dispute("rows", "direct", 0, [
+      { key: "row-2", index: 0 },
+      { key: "row-2", index: 1 },
+    ]);
+    // Kept, whatever is pruned: an answer is to agree with it before the list is up to date.
+    expect(pages.staleness?.dispute).toEqual({
+      kind: "page",
+      offset: 0,
+      limit: PAGE_SIZE,
+      known: [
+        { key: "row-2", index: 1 },
+        { key: "row-1", index: 0 },
+      ],
+    });
+  });
+
   test("a check that is held back is owed by the time its request is given up", async () => {
     const { pages, requests } = await checking();
     const owed: Array<boolean | undefined> = [];
