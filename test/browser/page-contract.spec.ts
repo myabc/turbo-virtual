@@ -472,6 +472,7 @@ test.describe("a custom source obeys the same page contract", () => {
 
 test("a page that the browser has kept is checked with the server each time it is asked for", async ({
   page,
+  browserName,
 }) => {
   const fixture = await openList(page, { n: 2000, pageSize: 20, heightProfile: "uniform" });
   const { admin, list, row } = fixture;
@@ -500,5 +501,7 @@ test("a page that the browser has kept is checked with the server each time it i
   await expect(row("row-505").locator(".t")).toHaveText("cards row-505 rev 1");
   const after = await admin("state");
   // Asked with what the browser had kept, and answered anew where that no longer held.
-  expect(after.conditional).toBeGreaterThan(before.conditional);
+  // Playwright's WebKit keeps no page for `fetch`, with or without the cache mode, so
+  // there it only shows that the rows are new.
+  if (browserName !== "webkit") expect(after.conditional).toBeGreaterThan(before.conditional);
 });
