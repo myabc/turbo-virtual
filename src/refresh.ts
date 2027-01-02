@@ -133,6 +133,11 @@ interface Proposal extends HostProposal {
    * host states then decides whether it goes on.
    */
   isSuspended: boolean;
+  /**
+   * Whether the host has stated this order again while a lookup for it was on its way.
+   * One that turns out to have failed is then of the refresh before, and is made anew.
+   */
+  isRestated: boolean;
   /** Ends what is under way for it. */
   abort: AbortController;
 }
@@ -492,13 +497,16 @@ export class Refresh {
       if (host.offset !== null) Object.assign(previous, host);
       // Whatever is under way for it goes on; one that waits may have what it lacked, and
       // one whose lookup failed asks again, as it is a refresh anew.
-      if (previous.blocked === "failed") {
+      // So too where the host began to state this before the failure was on record.
+      if (previous.hasFailed) {
         previous.hasFailed = false;
         previous.asked.clear();
       }
       // So does one that stopped short while the host was stating this: it is still the
       // order to change to.
       if (previous.blocked || previous.isSuspended) void this.#advance(previous);
+      // A lookup that is on its way can have failed already, with nobody here told yet.
+      else previous.isRestated = true;
       return;
     }
     previous?.abort.abort();
@@ -522,6 +530,7 @@ export class Refresh {
       hasFailed: false,
       blocked: null,
       isSuspended: false,
+      isRestated: false,
       abort: new AbortController(),
     };
     this.#proposal = proposal;
@@ -743,6 +752,7 @@ export class Refresh {
       hasFailed: false,
       blocked: null,
       isSuspended: false,
+      isRestated: false,
       abort: new AbortController(),
     };
     this.#proposal = proposal;
@@ -826,6 +836,7 @@ export class Refresh {
         return;
       }
       for (const key of result.keys) proposal.asked.add(key);
+      proposal.isRestated = false;
       const target = { order: proposal.order, version: proposal.version };
       // oxlint-disable-next-line no-await-in-loop -- one batch at a time, each for what the last left open
       const answer = await pages.locate(result.keys, proposal.abort.signal, {
@@ -844,6 +855,9 @@ export class Refresh {
       }
       if (answer.status === "located") {
         for (const key of answer.missing) proposal.missing.add(key);
+      } else if (answer.status === "failed" && proposal.isRestated) {
+        // Stated again since it was asked: a refresh anew, which asks again.
+        for (const key of result.keys) proposal.asked.delete(key);
       } else if (answer.status === "failed") {
         proposal.hasFailed = true;
       } else if (answer.status === "inconsistent") {

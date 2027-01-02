@@ -2933,6 +2933,56 @@ test.describe("an order that ends or waits, and what the host states meanwhile",
     expect(result).toEqual({ status: "failed", heard: 1, version: "later" });
   });
 
+  for (const when of ["as it is told", "a microtask after it is told"] as const) {
+    test(`an order that is stated again as its lookups fail, ${when}, is looked up again`, async ({
+      page,
+    }) => {
+      const { list } = await openList(page, cards);
+      const result = await list.evaluate(async (host: TurboVirtualListElement, later) => {
+        const server = host.source!;
+        const frames = async (count: number) => {
+          for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+        };
+        let lookups = 0;
+        host.source = {
+          load: (request) => server.load(request),
+          locate() {
+            lookups++;
+            if (lookups <= 2) return Promise.reject(new Error("no lookup"));
+            return new Promise(() => {});
+          },
+        };
+        await frames(5);
+        host
+          .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+          .setAttribute("data-turbo-virtual-pin", "");
+        let told = 0;
+        const again = () => host.setAttribute("version", "b");
+        const isTold = new Promise<void>((resolve) => {
+          // Told that the rows could not be looked up, the application states the order
+          // again: before the refresh has that failure on record.
+          host.addEventListener(
+            "turbo-virtual:locate-error",
+            () => {
+              told++;
+              if (later) queueMicrotask(again);
+              else again();
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        again();
+        await isTold;
+        await frames(10);
+        return { told, lookups, version: host.getAttribute("version") };
+      }, when !== "as it is told");
+      // A refresh anew, as the README has it: the source is asked again, and the host
+      // still states that order.
+      expect(result).toEqual({ told: 1, lookups: 3, version: "b" });
+    });
+  }
+
   test("an order asks nothing more once a listener has had the host state another as its pages are given up", async ({
     page,
   }) => {
