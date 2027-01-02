@@ -551,7 +551,7 @@ export class RowPages {
       if (!(error instanceof OrderConflict)) throw error;
       // Also for a list that is known to be out of date: the same thing said twice is no
       // more of a new order than it was the first time. Only another version is.
-      this.#reportStale("rows", () => this.#disputeOf(origin, offset, positions));
+      this.#contradict("rows", () => this.#disputeOf(origin, offset, positions));
       return null;
     }
     return this.#order;
@@ -618,7 +618,7 @@ export class RowPages {
    * @param offset - Of the page that `refresh()` asked for, when that is what brought it.
    */
   dispute(reason: StaleDetail["reason"], origin: OrderOrigin = "host", offset = 0): void {
-    this.#reportStale(reason, () => this.#disputeOf(origin, offset, []));
+    this.#contradict(reason, () => this.#disputeOf(origin, offset, []));
   }
 
   /**
@@ -711,12 +711,13 @@ export class RowPages {
   /**
    * Ends the asking again for an answer that does not fit the order and is not the one
    * asked again: whatever that one says, the source has shown once more that the list is
-   * not as it is held. Only another refresh helps.
+   * not as it is held. Only another refresh helps: also where the asking was held back, or
+   * had failed, so that it is not made after all, by `retry()` either.
    *
-   * @returns Whether a check was under way.
+   * @returns Whether anything was still to be asked.
    */
   #refute(): boolean {
-    if (!this.#isStale || this.#check !== "active") return false;
+    if (!this.#isStale || this.#check === "none") return false;
     abortAll(this.#endCheck());
     return true;
   }
@@ -803,19 +804,26 @@ export class RowPages {
     keys: readonly string[],
     positions: readonly RowLocation[] = [],
   ): LookupResult {
-    const check = this.#checkId;
-    this.#reportStale(reason, () => ({
+    // Also the lookup that is itself the asking again, which then has no more to say.
+    this.#contradict(reason, () => ({
       kind: "lookup",
       keys,
       known: this.#contradictedBy(positions),
     }));
-    // Also the lookup that is itself the asking again, which then has no more to say.
-    // Not an asking that whoever was told of this has begun since, of another source.
-    if (this.#checkId === check && this.#refute()) {
-      this.#options.onChecked?.();
-      this.#options.onChange();
-    }
     return { status: "inconsistent", reason };
+  }
+
+  /**
+   * Takes the list to be out of date by something that cannot be true of it as it is
+   * held, and ends whatever was to be asked again: that has no more to say. Not an asking
+   * that whoever was told of this has begun since, of another source.
+   */
+  #contradict(reason: StaleDetail["reason"], dispute: () => Dispute): void {
+    const check = this.#checkId;
+    this.#reportStale(reason, dispute);
+    if (this.#checkId !== check || !this.#refute()) return;
+    this.#options.onChecked?.();
+    this.#options.onChange();
   }
 
   /**

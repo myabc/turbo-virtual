@@ -452,8 +452,11 @@ export class Refresh {
     // Whoever hears that the list is stale can call `refresh()`, which is then the one
     // that counts: nothing of it is ended here.
     const generation = this.#generation;
+    // Nor of a run that has ended: whoever hears that what was asked again is given up
+    // can take the element out and put it back, and the host is then the next run's.
+    const isCurrent = () => this.#generation === generation && !this.#options.signal.aborted;
     const reject = () => {
-      if (this.#generation === generation) this.reject();
+      if (isCurrent()) this.reject();
     };
     const order = pages.stage(host.count, host.version, host.rows, host.offset ?? 0);
     if (!order) {
@@ -461,7 +464,7 @@ export class Refresh {
       reject();
       return;
     }
-    if (this.#generation !== generation) return;
+    if (!isCurrent()) return;
     const repeats =
       previous?.origin === "host" &&
       previous.count === host.count &&

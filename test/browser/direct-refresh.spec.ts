@@ -1796,7 +1796,8 @@ test.describe("a check that a call of refresh() holds back", () => {
       // What the call reads, and nothing for the list as it was.
       const between = asked.length - before;
       const { status } = await call;
-      await frames(10);
+      // The page is asked again once the call has taken over, and is answered in its time.
+      while (host.stale) await frames(1);
       return {
         first: first.status,
         between,
@@ -1865,7 +1866,7 @@ test.describe("a check that a call of refresh() holds back", () => {
       );
       const { status } = await host.refresh();
       const other = await second!;
-      await frames(10);
+      while (host.stale) await frames(1);
       return {
         first: first.status,
         status,
@@ -1919,13 +1920,20 @@ test.describe("a check that a call of refresh() holds back", () => {
       while (plan.length > 0) await frames(1);
       const version = host.getAttribute("version")!;
       // Whoever hears that the page is given up changes the host once more.
-      asked.at(-1)!.addEventListener("abort", () => host.setAttribute("version", "c"), {
-        once: true,
-      });
+      let heard = 0;
+      asked.at(-1)!.addEventListener(
+        "abort",
+        () => {
+          heard++;
+          host.setAttribute("version", "c");
+        },
+        { once: true },
+      );
       host.setAttribute("version", "b");
       const { status } = await host.refresh();
-      await frames(10);
+      while (host.stale) await frames(1);
       return {
+        heard,
         first: first.status,
         status,
         version: host.getAttribute("version") === version,
@@ -1933,11 +1941,63 @@ test.describe("a check that a call of refresh() holds back", () => {
       };
     });
     expect(result).toEqual({
+      heard: 1,
       first: "committed",
       status: "committed",
       version: true,
       stale: false,
     });
+  });
+
+  test("is ended by what the host states that cannot be, which leaves a later statement alone", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const plan: Array<"another" | "hold" | "server"> = ["another"];
+      const asked: AbortSignal[] = [];
+      host.source = {
+        async load(request) {
+          asked.push(request.signal);
+          const as = plan.shift() ?? "server";
+          if (as === "hold") return new Promise(() => {});
+          const answer = await server.load(request);
+          return as === "another" ? { ...answer, version: "another" } : answer;
+        },
+        locate: (request) => server.locate!(request),
+      };
+      while (!host.stale) await frames(1);
+      await frames(5);
+      plan.length = 0;
+      plan.push("server", "hold");
+      const first = await host.refresh();
+      while (plan.length > 0) await frames(1);
+      const count = host.getAttribute("count")!;
+      let heard = 0;
+      // Whoever hears that the page is given up moves the element, and states an order.
+      asked.at(-1)!.addEventListener(
+        "abort",
+        () => {
+          heard++;
+          const parent = host.parentElement!;
+          host.remove();
+          host.setAttribute("count", count);
+          parent.append(host);
+          host.setAttribute("version", "later");
+        },
+        { once: true },
+      );
+      // Another count under the version that is held.
+      host.setAttribute("count", String(Number(count) + 1));
+      await frames(10);
+      return { first: first.status, heard, version: host.getAttribute("version") };
+    });
+    // Not put back to what the run that has ended had.
+    expect(result).toEqual({ first: "committed", heard: 1, version: "later" });
   });
 });
 
