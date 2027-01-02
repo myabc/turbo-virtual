@@ -189,6 +189,9 @@ export class Refresh {
       this.#drop();
       this.#finish(direct, "superseded");
     }
+    // An order that waits is looked at again once the host is done, and does not count
+    // as waiting until then. Only one that waits: nothing else is being done for it.
+    if (this.#proposal?.blocked) this.#proposal.isSuspended = true;
     this.#before ??= this.#capture();
   }
 

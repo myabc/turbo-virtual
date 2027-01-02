@@ -3030,4 +3030,36 @@ test.describe("an order that ends or waits, and what the host states meanwhile",
     // Only the order that the host states in the end looks its pinned row up.
     expect(result).toEqual({ heard: 1, lookups: ["c"] });
   });
+
+  test("a reveal is not refused while the host states again an order that waited", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, { ...cards, locate: false });
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      await frames(5);
+      // An order that waits for a pinned row to be let go of: nothing can look it up.
+      host
+        .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+        .setAttribute("data-turbo-virtual-pin", "");
+      host.setAttribute("version", "b");
+      await frames(5);
+      const waiting = await Promise.race([host.reveal("row-900"), frames(3).then(() => "pending")]);
+      // Stated again with the means to look rows up, and a reveal in the same turn.
+      host.setAttribute("locate", "");
+      host.setAttribute("version", "b");
+      const revealed = host.reveal("row-900");
+      const first = await Promise.race([
+        revealed,
+        (async () => {
+          for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+          return "pending";
+        })(),
+      ]);
+      return { waiting, first };
+    });
+    expect(result).toEqual({ waiting: null, first: "pending" });
+  });
 });
