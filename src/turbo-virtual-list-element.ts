@@ -140,8 +140,11 @@ export class TurboVirtualListElement extends HTMLElement {
   set source(source: PageSource | null) {
     this.#customSource = source;
     if (!this.#running) return;
+    const refresh = this.#refresh;
+    const { call } = refresh;
+    // The new source is asked at once, and can call `refresh()` as it is.
     this.#pages.sourceChanged();
-    this.#refresh.sourceChanged();
+    refresh.sourceChanged(call);
     // Whoever heard of that can have taken the list out.
     if (this.#running) this.#window.render();
   }

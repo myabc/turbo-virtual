@@ -338,13 +338,22 @@ export class Refresh {
     if (direct) this.#finish(direct, status);
   }
 
+  /** The call of `refresh()` that is under way, for {@link Refresh.sourceChanged}. */
+  get call(): object | null {
+    return this.#direct;
+  }
+
   /**
    * Call when pages come from another source. A call of `refresh()` ends, as what it read
    * is from the source that is gone. What the host has stated stays, and is asked for anew.
+   *
+   * @param before - The call that was under way before anything was asked of the new
+   * source. One that the new source has made as it was asked is of that source, and stays.
    */
-  sourceChanged(): void {
+  sourceChanged(before: object | null): void {
     const direct = this.#direct;
     if (direct) {
+      if (direct !== before) return;
       this.#drop();
       this.#finish(direct, "superseded");
       return;

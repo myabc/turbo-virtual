@@ -1072,6 +1072,36 @@ test.describe("what showed the list to be out of date is asked again", () => {
     expect(await disputed(page)).toEqual({ asked: 2, open: 0, mostOpen: 1 });
   });
 
+  test("of a source that calls refresh() as it is set, whose call is the one that counts", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { list } = fixture;
+    await disputeNextPage(page, fixture);
+    // Elsewhere, so that the page in dispute is not the one that a refresh reads.
+    await list.evaluate((host) => {
+      host.scrollTop = 0;
+    });
+    await frames(page, 5);
+    const status = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      let isFirst = true;
+      // Asked again for the page in dispute as it is set, and calls for a refresh then.
+      host.source = {
+        load(request) {
+          if (isFirst && request.offset === window.disputed.offset) {
+            isFirst = false;
+            window.inner = host.refresh();
+          }
+          return server.load(request);
+        },
+      };
+      return (await window.inner!).status;
+    });
+    expect(status).toBe("committed");
+    await expect.poll(() => stale(list)).toBe(false);
+  });
+
   test("not of another source, when it was the host that stated what cannot be", async ({
     page,
   }) => {
