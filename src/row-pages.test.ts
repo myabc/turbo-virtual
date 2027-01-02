@@ -986,6 +986,22 @@ describe("RowPages check that something else gets in the way of", () => {
     expect(requests.slice(asked).map(({ offset }) => offset)).toEqual([20]);
   });
 
+  test("nothing is asked again once the list is closed", async () => {
+    const { pages, requests } = await checking();
+    const holder = {};
+    pages.holdChecks(holder);
+    // Another order waits for a lookup as the element is taken out.
+    pages.pause();
+    pages.close();
+    const asked = requests.length;
+    pages.resume();
+    pages.releaseChecks(holder);
+    pages.startChecks();
+    expect(requests).toHaveLength(asked);
+    // Still to be asked, by the run that takes the list up again.
+    expect(pages.staleness?.isOwed).toBe(true);
+  });
+
   test("a check that is held back is owed by the time its request is given up", async () => {
     const { pages, requests } = await checking();
     const owed: Array<boolean | undefined> = [];

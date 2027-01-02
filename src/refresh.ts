@@ -345,6 +345,8 @@ export class Refresh {
   stop(status: "disconnected" | "superseded", brought: Element | null = null): void {
     const direct = this.#direct;
     this.#isStopping = true;
+    // First: resuming the pages, as dropping an order does, would have the source asked.
+    this.#options.pages.close();
     this.#drop();
     // Only what came with the very change that ends this run stays: a list that starts
     // anew for another `src` opens with it. Rows from before are of the source that is gone.

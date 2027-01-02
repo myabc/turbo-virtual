@@ -119,6 +119,8 @@ export class RowPages {
    * as it does. Nothing is asked again while there is one.
    */
   readonly #holders = new Set<object>();
+  /** Whether the run that the list is of has ended: nothing is asked again from then on. */
+  #isClosed = false;
   /** The offsets of the pages that are asked again, and have not answered. */
   readonly #checkPages = new Set<number>();
   /** Ends the lookup that is made again; null when none is. */
@@ -603,6 +605,15 @@ export class RowPages {
     abortAll(this.#endCheck("due"));
   }
 
+  /**
+   * Call as the run ends that the list is of, before anything of it is let go: the source
+   * is not asked again for what is in dispute, by whatever is resumed or let go of on the
+   * way. What was to be asked stays so, for {@link RowPages.staleness} to hand on.
+   */
+  close(): void {
+    this.#isClosed = true;
+  }
+
   /** Has the source asked again after {@link RowPages.pause}. The caller renders. */
   resume(): void {
     const paused = this.#paused;
@@ -635,7 +646,7 @@ export class RowPages {
    */
   startChecks(): void {
     const dispute = this.#dispute;
-    if (this.#check !== "due" || this.#paused || this.#holders.size > 0) return;
+    if (this.#check !== "due" || this.#paused || this.#holders.size > 0 || this.#isClosed) return;
     if (!dispute || dispute.kind === "host") return;
     this.#check = "active";
     this.#checkId++;
