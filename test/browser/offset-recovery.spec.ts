@@ -319,8 +319,12 @@ test.describe("a reveal while no page comes for the list as it is", () => {
     expect(unseen.ms).toBeLessThan(500);
     expect(asked).toBe(2);
     await expectPlace(page, "row-300", 15);
-    // A row whose content is held is there to be shown.
-    expect((await reveal(list, "row-302")).id).toBe("row-302");
+    // Nor is a row shown whose content is held: until the order that waits is asked for
+    // again, nothing that the list has can be gone by.
+    const held = await reveal(list, "row-302");
+    expect(held.id).toBeNull();
+    expect(held.ms).toBeLessThan(500);
+    await expectPlace(page, "row-300", 15);
 
     await page.unrouteAll();
     const before = await events(page);
@@ -329,7 +333,9 @@ test.describe("a reveal while no page comes for the list as it is", () => {
     await frames(page);
     // The reveals that were answered stay answered.
     expect(await events(page)).toEqual([...before, "refreshed"]);
-    await expectPlace(page, "row-302", 0);
+    await expectPlace(page, "row-300", 15);
+    // And one that is made now goes where it is asked to.
+    expect((await reveal(list, "row-302")).id).toBe("row-302");
   });
 
   test("a list that is known to be stale answers null without moving the reader or asking", async ({

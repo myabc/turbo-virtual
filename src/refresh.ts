@@ -201,6 +201,14 @@ export class Refresh {
   }
 
   /**
+   * Whether that order waits for `retry()`: the rows that must not be lost could not be
+   * looked up in it, so that nothing the list has can be gone by until they are.
+   */
+  get hasFailed(): boolean {
+    return this.#proposal?.blocked === "failed";
+  }
+
+  /**
    * Settles once the refresh that is under way has been taken over, has ended otherwise,
    * or waits with nothing being done for it. At once when none is under way.
    */

@@ -185,6 +185,8 @@ export class TurboVirtualListElement extends HTMLElement {
     if (pages.isRefuted && !this.#staleList.isBeingRefreshed && !refresh.isUnderWay) return none();
     const isKnown = pages.order.indexOf(key) !== undefined;
     // An order waits to take over, and no page comes meanwhile: only what is held is shown.
+    // Not even that where its rows could not be looked up, until `retry()` asks again.
+    if (refresh.hasFailed) return none();
     if (refresh.isBlocked && !(isKnown && pages.holds(key))) return none();
     if (isKnown) {
       const revealed = position.reveal(key, options);
