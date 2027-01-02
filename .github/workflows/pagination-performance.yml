@@ -56,7 +56,7 @@ jobs:
         shell: bash
         run: |
           {
-            echo "### Pagination performance, ${{ matrix.browser }}, ${{ inputs.rows }} rows"
+            echo "### Pagination performance, ${{ matrix.browser }}, $TURBO_VIRTUAL_PERF_N rows"
             echo
             if [ -f "$TURBO_VIRTUAL_PERF_OUT" ]; then
               echo '```json'
