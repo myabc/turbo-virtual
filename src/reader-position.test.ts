@@ -27,7 +27,7 @@ function setup() {
   };
   const onRevealEnd = vi.fn();
   /** What the list says of a reveal that cannot come to anything. */
-  const hopes = { isHopeless: false };
+  const hopes = { isHopeless: false, isInDoubt: false };
   const scroller = {
     target: Object.assign(new EventTarget(), { performance }),
     offset: 0,
@@ -55,6 +55,7 @@ function setup() {
     isConfirmed: () => false,
     isUnavailable: () => false,
     isHopeless: () => hopes.isHopeless,
+    isInDoubt: () => hopes.isInDoubt,
     focusRow: vi.fn(),
     onRevealEnd,
     signal: stop.signal,
@@ -392,6 +393,132 @@ describe("a reveal of a row that the list has not seen", () => {
     expect(signals[1]!.aborted).toBe(false);
     reader.release();
     expect(await third).toBeNull();
+  });
+
+  test("a reveal made as a restore gives the one before up keeps its place", async () => {
+    const { reader, scroller } = setup();
+    const { look, signals } = lookup();
+    const first = reader.reveal("z", {}, look);
+    let second: Promise<HTMLElement | null> | undefined;
+    signals[0]!.addEventListener("abort", () => {
+      second = reader.reveal("x", {}, look);
+    });
+    scroller.startSeeking.mockClear();
+    // A refresh has taken the row of the first out, and brings the reader back to theirs.
+    reader.restore({ key: "a", offset: 0 });
+    expect(await first).toBeNull();
+    // Called for after the restore began: the reveal is the later of the two.
+    expect(reader.awaitingKey).toBe("x");
+    expect(reader.isSeeking).toBe(false);
+    expect(scroller.startSeeking).toHaveBeenCalledTimes(1);
+    expect(signals[1]!.aborted).toBe(false);
+    reader.release();
+    expect(await second).toBeNull();
+  });
+
+  test("that is on its way waits once the list is out of date, and asks again then", async () => {
+    const { reader, keys, rowWindow } = setup();
+    const { look, settle } = lookup();
+    keys.push("z");
+    const revealed = reader.reveal("z", {});
+    expect(reader.isSeeking).toBe(true);
+    // Where the row is said to be is in doubt: nobody is moved to it meanwhile.
+    reader.holdReveal(look);
+    expect(reader.isSeeking).toBe(false);
+    expect(reader.awaitingKey).toBe("z");
+    expect(rowWindow.cancelScroll).toHaveBeenCalledOnce();
+    // The list is found to be up to date: the row is asked for, and the reveal goes on.
+    reader.lookUpAgain();
+    expect(look).toHaveBeenCalledOnce();
+    settle[0]!("found");
+    await turn();
+    expect(reader.isSeeking).toBe(true);
+    expect(reader.awaitingKey).toBeNull();
+    reader.release();
+    expect(await revealed).toBeNull();
+  });
+
+  test("whose row is found as the list turns out of date waits, and asks again then", async () => {
+    const { reader, keys, hopes, rowWindow } = setup();
+    const { look, settle } = lookup();
+    keys.push("z");
+    const revealed = reader.reveal("z", {}, look);
+    // The answer is on its way to the reveal when something else shows the list stale.
+    settle[0]!("found");
+    hopes.isInDoubt = true;
+    await turn();
+    expect(reader.isSeeking).toBe(false);
+    expect(reader.awaitingKey).toBe("z");
+    expect(rowWindow.render).not.toHaveBeenCalled();
+    // Found to be up to date: the row is asked for once more.
+    hopes.isInDoubt = false;
+    reader.lookUpAgain();
+    expect(look).toHaveBeenCalledTimes(2);
+    settle[1]!("found");
+    await turn();
+    expect(reader.isSeeking).toBe(true);
+    reader.release();
+    expect(await revealed).toBeNull();
+  });
+
+  test("is not taken up by a restore once the run has stopped", async () => {
+    const { reader, scroller, stop } = setup();
+    const { look, signals } = lookup();
+    const revealed = reader.reveal("z", {}, look);
+    // Whoever hears that the reveal has ended takes the element out.
+    signals[0]!.addEventListener("abort", () => stop.abort());
+    scroller.startSeeking.mockClear();
+    reader.restore({ key: "a", offset: 0 });
+    expect(await revealed).toBeNull();
+    expect(reader.isSeeking).toBe(false);
+    expect(scroller.startSeeking).not.toHaveBeenCalled();
+  });
+
+  test("that is on its way and waits for a stale list ends when that has taken too long", async () => {
+    const { reader, keys } = setup();
+    const { look } = lookup();
+    keys.push("z");
+    const revealed = reader.reveal("z", {});
+    reader.holdReveal(look);
+    reader.endWait();
+    expect(await revealed).toBeNull();
+  });
+
+  test("a reveal that waits is not held once more, and one that has ended is not held", async () => {
+    const { reader, rowWindow } = setup();
+    const { look, settle } = lookup();
+    const other = lookup();
+    void reader.reveal("z", {}, look);
+    reader.holdReveal(other.look);
+    settle[0]!("stale");
+    await turn();
+    reader.lookUpAgain();
+    // By what it was called with: it had not come to seek anything.
+    expect(look).toHaveBeenCalledTimes(2);
+    expect(other.look).not.toHaveBeenCalled();
+    reader.release();
+    reader.holdReveal(other.look);
+    expect(reader.awaitingKey).toBeNull();
+    expect(rowWindow.cancelScroll).not.toHaveBeenCalled();
+  });
+
+  test("ends for a row that the source says is gone, and leaves a restore alone", async () => {
+    const { reader, scroller } = setup();
+    const { look, settle } = lookup();
+    const revealed = reader.reveal("z", {}, look);
+    settle[0]!("stale");
+    await turn();
+    reader.endReveal(["y"]);
+    expect(reader.awaitingKey).toBe("z");
+    reader.endReveal(["y", "z"]);
+    expect(await revealed).toBeNull();
+    // Nothing of a place that the reader is brought back to.
+    reader.restore({ key: "a", offset: 0 });
+    scroller.stopSeeking.mockClear();
+    reader.endReveal();
+    reader.endReveal(["a"]);
+    expect(reader.isSeeking).toBe(true);
+    expect(scroller.stopSeeking).not.toHaveBeenCalled();
   });
 
   test("a reader who scrolls ends it", async () => {

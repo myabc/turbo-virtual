@@ -2287,6 +2287,125 @@ test.describe("what showed the list to be out of date is asked again", () => {
     await expect(row("row-900")).toBeInViewport();
   });
 
+  for (const { name, recover } of [
+    { name: "a refresh of the page", recover: true },
+    { name: "a call of refresh() that was reading", recover: false },
+  ]) {
+    test(`and a row that the lookup then says is gone is not asked for once more, after ${name}`, async ({
+      page,
+    }) => {
+      const fixture = await openList(page, { ...cards, recover });
+      const { list } = fixture;
+      const result = await list.evaluate(async (host: TurboVirtualListElement, recover) => {
+        const server = host.source!;
+        const frames = async (count: number) => {
+          for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+        };
+        const calls: string[][] = [];
+        const reads: Array<() => void> = [];
+        let isRead = false;
+        host.source = {
+          async load(request) {
+            if (isRead) {
+              isRead = false;
+              await new Promise<void>((resolve) => {
+                reads.push(resolve);
+              });
+            }
+            return server.load(request);
+          },
+          async locate(request) {
+            calls.push([...request.keys]);
+            const answer = await server.locate!(request);
+            // The first is of another version: the list is out of date by it.
+            if (calls.length === 1) return { ...answer, version: "another" };
+            // The second, which is asked as what showed that, has the row gone.
+            if (calls.length === 2) {
+              return {
+                ...answer,
+                positions: request.keys.map((key) => ({ key, missing: true as const })),
+              };
+            }
+            return answer;
+          },
+        };
+        await frames(5);
+        const top = host.scrollTop;
+        // Without a refresh of the page, one that the application has begun: it reads.
+        isRead = !recover;
+        const refreshed = recover ? null : host.refresh();
+        if (refreshed) while (reads.length === 0) await frames(1);
+        const revealed = host.reveal("row-900");
+        while (calls.length === 0) await frames(1);
+        while (!host.stale) await frames(1);
+        reads[0]?.();
+        const status = (await refreshed)?.status ?? null;
+        const found = await revealed;
+        await frames(10);
+        return {
+          status,
+          calls,
+          found: found?.id ?? null,
+          isMoved: host.scrollTop !== top,
+          stale: host.stale,
+        };
+      }, recover);
+      expect(result).toEqual({
+        status: recover ? null : "committed",
+        // By the answer that showed the list to be up to date: no third one is asked for.
+        calls: [["row-900"], ["row-900"]],
+        found: null,
+        isMoved: false,
+        stale: false,
+      });
+    });
+  }
+
+  test("and a reveal that was on its way ends when that has taken too long, and moves nobody meanwhile", async ({
+    page,
+  }) => {
+    // Time still passes by itself; this allows skipping ahead.
+    await page.clock.install();
+    const fixture = await openList(page, { ...cards, recover: true });
+    const { list } = fixture;
+    const during = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      // The page that the row is on, by how often it was asked for.
+      const asked: number[] = [];
+      host.source = {
+        async load(request) {
+          if (request.offset !== 880) return server.load(request);
+          asked.push(request.offset);
+          // First under another version, by which the list is out of date. Asked again
+          // as what showed that, it does not answer.
+          if (asked.length > 1) return new Promise(() => {});
+          return { ...(await server.load(request)), version: "another" };
+        },
+        locate: (request) => server.locate!(request),
+      };
+      await frames(5);
+      window.refreshLog = [];
+      void (async () => {
+        const row = await host.reveal("row-900");
+        window.refreshLog.push(row?.id ?? "null");
+      })();
+      while (!host.stale) await frames(1);
+      // The page is refreshed, and states the order that the list has.
+      while (asked.length < 2) await frames(1);
+      await frames(5);
+      const top = host.scrollTop;
+      await frames(20);
+      return { log: [...window.refreshLog], isMoved: host.scrollTop !== top, stale: host.stale };
+    });
+    expect(during).toEqual({ log: [], isMoved: false, stale: true });
+    await page.clock.runFor(10_000);
+    await expect.poll(() => page.evaluate(() => window.refreshLog)).toEqual(["null"]);
+    expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(true);
+  });
+
   test("not of another source, when it was the host that stated what cannot be", async ({
     page,
   }) => {
