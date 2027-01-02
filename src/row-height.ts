@@ -11,7 +11,7 @@ export interface RenderedRow {
 /** Measures rows for virtual-core, and says which changes in height move the reader. */
 export class RowHeights {
   /** The height each row had when it was last laid out. */
-  readonly #heights = new WeakMap<Element, number>();
+  #heights = new WeakMap<Element, number>();
   /** The row measured last. */
   #last: Element | null = null;
   /** Whether that row had not been measured before. */
@@ -20,11 +20,37 @@ export class RowHeights {
   readonly #rendered = new Map<number, { start: number; end: number }>();
   /** Where the top edge was at the first change since then; null until there is one. */
   #edge: number | null = null;
+  /** Indexes of rows that the reader is to stay as far into as they are, for this render. */
+  readonly #kept = new Set<number>();
   readonly #readEdge: () => number;
 
   /** @param readEdge - Answers how far the top edge is below the top of the list. */
   constructor(readEdge: () => number) {
     this.#readEdge = readEdge;
+  }
+
+  /**
+   * Call when the order of the rows has changed, also at the same count: what was measured
+   * at an index was another row, and a row measured before is new to where it is now.
+   * Not for a page that arrives or content that changes, which leave rows where they are.
+   */
+  reset(): void {
+    this.#heights = new WeakMap();
+    this.#rendered.clear();
+    this.#last = null;
+    this.#isFirst = false;
+    this.#edge = null;
+    this.#kept.clear();
+  }
+
+  /**
+   * Call after {@link RowHeights.rendered}, for a row that has just taken the place of a
+   * placeholder nobody knew the row of, with the reader in it. Its first measurement then
+   * leaves the reader as far below its top as they are: scrolling along with its height
+   * would put them further into it. Holds until rows are rendered again.
+   */
+  keepOffsetIn(index: number): void {
+    this.#kept.add(index);
   }
 
   /**
@@ -34,6 +60,7 @@ export class RowHeights {
    */
   rendered(items: readonly RenderedRow[], margin: number): void {
     this.#edge = null;
+    this.#kept.clear();
     this.#rendered.clear();
     for (const { index, start, end } of items) {
       this.#rendered.set(index, { start: start - margin, end: end - margin });
@@ -85,6 +112,6 @@ export class RowHeights {
     // As `readPlace` has it.
     if (row.end <= this.#edge + TOLERANCE) return true;
     // Until a row is measured, its estimated height is what the reader scrolled past.
-    return this.#isFirst && row.start < this.#edge - TOLERANCE;
+    return this.#isFirst && row.start < this.#edge - TOLERANCE && !this.#kept.has(index);
   }
 }

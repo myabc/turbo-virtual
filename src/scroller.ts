@@ -13,6 +13,10 @@ interface Shared {
   /** Where a list has last scrolled to; null once the reader has scrolled. */
   written: number | null;
   seeker: Seeker | null;
+  /** Counts up each time a list begins to seek, or the reader scrolls. */
+  claim: number;
+  /** The list that last began to seek, also once it has arrived; null once the reader has scrolled. */
+  claimant: Seeker | null;
 }
 
 const sharedByTarget = new WeakMap<ScrollTarget, Shared>();
@@ -42,7 +46,11 @@ export class Scroller {
   private constructor(element: HTMLElement | null) {
     this.#element = element;
     let shared = sharedByTarget.get(this.target);
-    if (!shared) sharedByTarget.set(this.target, (shared = { written: null, seeker: null }));
+    if (!shared)
+      sharedByTarget.set(
+        this.target,
+        (shared = { written: null, seeker: null, claim: 0, claimant: null }),
+      );
     this.#shared = shared;
   }
 
@@ -62,6 +70,18 @@ export class Scroller {
     return written !== null && Math.abs(this.offset - written) <= 1;
   }
 
+  /**
+   * Scrolls by `delta` px at once, for a list that has changed height above where the
+   * reader is. Not by way of that list's own scrolling, which would go on to where it
+   * takes the reader to be.
+   */
+  moveBy(delta: number): void {
+    // Not by `scrollTop`, which goes by the scroller's `scroll-behavior`: positions on the
+    // way would read as the reader's.
+    (this.#element ?? window).scrollBy({ top: delta, behavior: "instant" });
+    this.noteListScroll();
+  }
+
   /** Call after a list has scrolled. */
   noteListScroll(): void {
     this.#shared.written = this.offset;
@@ -70,12 +90,37 @@ export class Scroller {
   /** Call when the reader has scrolled. */
   noteReaderScroll(): void {
     this.#shared.written = null;
+    this.#shared.claim++;
+    this.#shared.claimant = null;
+  }
+
+  /**
+   * Whether another list was the last to take the scroller, and the reader has not scrolled
+   * since. Where it is then is that list's doing: nothing to hold the reader to.
+   */
+  isTakenFrom(seeker: Seeker): boolean {
+    const { claimant } = this.#shared;
+    return claimant !== null && claimant !== seeker;
+  }
+
+  /**
+   * Who last took the scroller: a list that began to seek, or the reader. Whoever noted it
+   * and finds another number later has been overtaken, also when the other has arrived since.
+   */
+  get claim(): number {
+    return this.#shared.claim;
   }
 
   /** Makes `seeker` the only one: two lists going to different places would never arrive. */
   startSeeking(seeker: Seeker): void {
-    if (this.#shared.seeker !== seeker) this.#shared.seeker?.release();
+    const previous = this.#shared.seeker;
+    if (previous === seeker) return;
+    // In place first: whoever hears of the release can have another list seek, which is
+    // then the later of the two, and releases this one.
     this.#shared.seeker = seeker;
+    this.#shared.claim++;
+    this.#shared.claimant = seeker;
+    previous?.release();
   }
 
   /** Call when `seeker` has given up. */

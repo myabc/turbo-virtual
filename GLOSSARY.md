@@ -35,3 +35,27 @@ _Avoid_: Scroll position, anchor position
 **Pin**:
 A row kept mounted regardless of scroll position, such as the focused row or one marked `data-turbo-virtual-pin`. Only a row with that attribute is also left as it is by updates.
 _Avoid_: Sticky row, locked row
+
+**Page**:
+A run of consecutive rows that a source answers for an offset and a limit, with the count of all rows and the version of their order.
+_Avoid_: Chunk, batch
+
+**Offset**:
+The zero-based index of a row in the order, and of the first row of a page.
+_Avoid_: Cursor, page number
+
+**Version**:
+An opaque name of one order of the list: answers with equal versions have the same count and the same row at every index.
+_Avoid_: Revision, ETag
+
+**Lookup**:
+A question to the source about where rows are, by their keys, without loading them; the `locate` attribute and the `locate` function of a source.
+_Avoid_: Search, find
+
+**Refresh**:
+The taking over of another order, brought by a Turbo morph of the host or by a call of `refresh()`, with the reader's Place and the Pins kept.
+_Avoid_: Reload, sync
+
+**Deferral**:
+The wait of a refresh for a Pin or a focused row that it cannot place in the new order, until the row is let go of or a lookup places it.
+_Avoid_: Block, lock

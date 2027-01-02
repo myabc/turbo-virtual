@@ -1,15 +1,22 @@
-import { type ElementHandle, expect, test, type Page } from "@playwright/test";
+import { type ElementHandle, expect, type Locator, type Page, test } from "@playwright/test";
+import type { HttpPageSource } from "../../src/index.ts";
 import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-element.ts";
 import {
   expectPlace,
   goTo,
   mountedKeys,
-  openList,
+  openList as open,
   place,
   refreshRows,
   rowRequests,
+  serverKeys,
   toEnd,
+  type ListOptions,
 } from "./helpers.ts";
+
+/** Every list here can look rows up: these tests reveal rows that the list has not seen. */
+const openList = (page: Parameters<typeof open>[0], options: ListOptions = {}) =>
+  open(page, { locate: true, ...options });
 
 const pageErrors: Error[] = [];
 const consoleErrors: string[] = [];
@@ -32,18 +39,15 @@ const placeholders = (page: Page) => page.locator("#rows > .placeholder");
 /** Waits until every mounted row has content and is the one its `data-index` says. */
 async function expectRealRows(page: Page): Promise<void> {
   await expect(placeholders(page)).toHaveCount(0);
-  const mounted = await page.locator("#list").evaluate((host) => {
-    const keys = host
-      .getAttribute("keys")!
-      .split(/[\t\n\f\r ]+/)
-      .filter(Boolean);
-    return [...host.querySelectorAll("#rows > *")].map((row) => ({
-      id: row.id,
-      expected: keys[Number(row.getAttribute("data-index") ?? NaN)],
-    }));
-  });
+  const mounted = await page
+    .locator("#rows > *")
+    .evaluateAll((rows) =>
+      rows.map((row) => ({ id: row.id, index: Number(row.getAttribute("data-index") ?? NaN) })),
+    );
+  // The order is the server's to tell: the page has none of it.
+  const keys = await serverKeys(page);
   expect(mounted.length).toBeGreaterThan(0);
-  expect(mounted.map((row) => row.id)).toEqual(mounted.map((row) => row.expected));
+  expect(mounted.map((row) => row.id)).toEqual(mounted.map((row) => keys[row.index]));
 }
 
 /** Waits until the list is at row-1, below whatever precedes it in the scroller. */
@@ -118,6 +122,10 @@ test("a page source of the application's stays when src changes", async ({ page 
         loaded.push(src);
         return new HttpPageSource(src).load(request);
       },
+      // Where the pages come from, as a bare `locate` would ask.
+      locate(request) {
+        return new HttpPageSource(host.getAttribute("src")!, { locate: "" }).locate!(request);
+      },
     };
     return { own: host.source, loaded };
   });
@@ -169,6 +177,340 @@ test("a src changed by a script leaves no row of the old list", async ({ page })
   await expectRealRows(page);
 });
 
+test("a src changed by a script takes no rows from a morph that came before", async ({ page }) => {
+  const { admin, list, refresh, row } = await openList(page);
+  await goTo(page, "row-900");
+  await row("row-900").locator("input").fill("unsent");
+  await goTo(page, "row-1");
+  // The morph brings rows of the old source, and waits to hear where the draft's row is.
+  await admin("move", { from: 1500, to: 1400 });
+  await admin("holdlookups");
+  await refresh();
+  await expect.poll(async () => (await admin("state")).heldLookups).toBeGreaterThan(0);
+  const { html } = await admin("bump", { id: "row-2" });
+  const requests: URL[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/rows" && !url.searchParams.has("locate")) requests.push(url);
+  });
+  await list.evaluate((host) => host.setAttribute("src", `${host.getAttribute("src")}&other=1`));
+  await admin("releaselookups");
+  // Asked of the new source, and not taken from what the morph had brought.
+  await expect(row("row-2").locator(".t")).toHaveText(/cards row-\d+ rev \d+/.exec(html!)![0]);
+  expect(requests.some((url) => url.searchParams.get("offset") === "0")).toBe(true);
+  expect(requests.every((url) => url.searchParams.has("other"))).toBe(true);
+});
+
+test("a src changed by a script right after a morph takes no rows from that morph", async ({
+  page,
+}) => {
+  const { admin, list, refresh, row } = await openList(page);
+  const { html } = await admin("bump", { id: "row-2" });
+  const requests: URL[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/rows" && !url.searchParams.has("locate")) requests.push(url);
+  });
+  await list.evaluate((host) => {
+    // In the turn of the morph, before the list has acted on what that brought: the rows
+    // came for the source that the markup named, which is not the one that is set here.
+    const change = () => host.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+    document.addEventListener("turbo:morph", change, { once: true });
+  });
+  await refresh();
+  await expect(list).toHaveAttribute("src", /other=1/);
+  await expect(row("row-2").locator(".t")).toHaveText(/cards row-\d+ rev \d+/.exec(html!)![0]);
+  expect(requests.some((url) => url.searchParams.get("offset") === "0")).toBe(true);
+  expect(requests.every((url) => url.searchParams.has("other"))).toBe(true);
+});
+
+test("a src that a script puts back right after a morph to another takes nothing from that morph", async ({
+  page,
+}) => {
+  const { list } = await openList(page);
+  await list.evaluate((host) => {
+    const src = host.getAttribute("src")!;
+    const version = host.getAttribute("version")!;
+    const next = host.cloneNode(true) as Element;
+    next.setAttribute("src", `${src}&other=1`);
+    next.setAttribute("version", "of-another");
+    const rows = next.querySelector("[data-turbo-virtual-list]")!;
+    rows.classList.add("of-another");
+    for (const text of rows.querySelectorAll(".t")) text.textContent = "of another list";
+    window.Turbo.morphElements(host, next);
+    // In the same turn: the list is the one it was, and what came was for the other.
+    host.setAttribute("src", src);
+    host.setAttribute("version", version);
+  });
+  await page.evaluate(async () => {
+    for (let frame = 0; frame < 10; frame++) await new Promise(requestAnimationFrame);
+  });
+  await expect(list).not.toHaveAttribute("src", /other=1/);
+  await expect(page.locator("#rows")).not.toHaveClass(/of-another/);
+  await expect(page.locator("#rows .t", { hasText: "of another list" })).toHaveCount(0);
+  await expectRealRows(page);
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(false);
+});
+
+test("a src and an endpoint changed together ask the new endpoint nothing of the old list", async ({
+  page,
+}) => {
+  // Without lookup at first: an order that does not say where a pinned row is waits.
+  const { list } = await open(page, { n: 2000, pageSize: 20 });
+  const lookups: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.searchParams.has("locate")) lookups.push(url.searchParams.getAll("locate").join());
+  });
+  const version = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const { version } = host;
+    document.getElementById("row-2")!.setAttribute("data-turbo-virtual-pin", "");
+    host.setAttribute("version", "b");
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    // The endpoint first, as a morph can bring the attributes in any order.
+    host.setAttribute("locate", "");
+    host.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+    host.setAttribute("version", version!);
+    return version;
+  });
+  await expect(list).toHaveJSProperty("version", version);
+  await expectRealRows(page);
+  // The rows of the list that was are not the new source's to find.
+  expect(lookups).toEqual([]);
+});
+
+test("an endpoint and an order stated together are asked of once, for the order that is stated", async ({
+  page,
+}) => {
+  const { list } = await open(page, { n: 2000, pageSize: 20 });
+  const lookups: string[] = [];
+  // Answered for the order that is stated last: only that one can be taken over by it.
+  await page.route(
+    (url) => url.searchParams.has("locate"),
+    async (route) => {
+      lookups.push(new URL(route.request().url()).searchParams.getAll("locate").join());
+      await route.fulfill({
+        contentType: "text/html",
+        body: `<turbo-virtual-list count="2000" version="c"><template data-turbo-virtual-locate>
+          <data value="row-2" data-index="1"></data></template></turbo-virtual-list>`,
+      });
+    },
+  );
+  const refreshed = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const versions: string[] = [];
+    host.addEventListener("turbo-virtual:refreshed", () => versions.push(host.version!));
+    document.getElementById("row-2")!.setAttribute("data-turbo-virtual-pin", "");
+    host.setAttribute("version", "b");
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    host.setAttribute("locate", "");
+    host.setAttribute("version", "c");
+    for (let i = 0; i < 10; i++) await new Promise(requestAnimationFrame);
+    return versions;
+  });
+  expect(lookups).toEqual(["row-2"]);
+  // And it is that order which the one lookup has the list take over.
+  expect(refreshed).toEqual(["c"]);
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.version)).toBe("c");
+});
+
+test("a list that could not start for another src starts without the old offset once it can", async ({
+  page,
+}) => {
+  const { admin, list } = await openList(page, { n: 100 });
+  const { version } = await admin("reset", { n: 10 });
+  await list.evaluate((host, version) => {
+    host.setAttribute("offset", "80");
+    host.setAttribute("count", "10");
+    host.setAttribute("version", version);
+    // No selector: the list that the new source names cannot start.
+    host.setAttribute("pin", "[");
+    host.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+  }, version);
+  await expect.poll(() => consoleErrors.length).toBe(1);
+  await list.evaluate((host) => host.removeAttribute("pin"));
+  await expect(list).toHaveJSProperty("count", 10);
+  await expectRealRows(page);
+  expect(consoleErrors).toHaveLength(1);
+});
+
+test("a src changed by a script does not read the offset of the markup that came first", async ({
+  page,
+}) => {
+  const { admin, list, row } = await openList(page, { n: 100 });
+  const { version } = await admin("reset", { n: 10 });
+  const answered: URL[] = [];
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (url.pathname === "/rows" && response.ok()) answered.push(url);
+  });
+  await list.evaluate((host, version) => {
+    // As a server would have rendered rows further down the list that was.
+    host.setAttribute("offset", "80");
+    host.setAttribute("count", "10");
+    host.setAttribute("version", version);
+    host.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+  }, version);
+  // The list that was had row-1 in view as well: only the new one has ten rows, and has
+  // asked its own source for them.
+  await expect(list).toHaveJSProperty("count", 10);
+  await expect(list).toHaveJSProperty("version", version);
+  await expect
+    .poll(() =>
+      answered.map((url) => `${url.searchParams.get("other")} ${url.searchParams.get("offset")}`),
+    )
+    .toContain("1 0");
+  await expect(row("row-1")).toBeVisible();
+  await expect(row("row-11")).toHaveCount(0);
+  expect(consoleErrors).toEqual([]);
+});
+
+test("settings that a list starts with stay as they were for as long as it runs", async ({
+  page,
+}) => {
+  // Rows of one height, which is the estimate: laid out anew, the list is as high as before.
+  const { list } = await openList(page, { n: 2000, heightProfile: "uniform" });
+  const height = () =>
+    page.locator("#rows").evaluate((rows) => rows.getBoundingClientRect().height);
+  const before = await height();
+  await list.evaluate(async (host: TurboVirtualListElement) => {
+    host.setAttribute("estimated-height", "320");
+    host.setAttribute("anchor", "end");
+    // An order that is taken over lays the rows out anew.
+    host.setAttribute("version", "b");
+    for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+  });
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.version)).toBe("b");
+  expect(await height()).toBe(before);
+  expect(await list.evaluate((host) => host.scrollTop)).toBe(0);
+});
+
+/**
+ * Morphs the host to one for another `src`, whose list and rows say that they came with it,
+ * and then does `after` in the same turn: before the element has acted on the morph.
+ */
+const morphToAnother = (list: Locator, after: "nothing" | "reconnect" = "nothing") =>
+  list.evaluate((host, after) => {
+    const next = host.cloneNode(true) as Element;
+    next.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+    const rows = next.querySelector("[data-turbo-virtual-list]")!;
+    rows.className = "of-another";
+    rows.removeAttribute("aria-describedby");
+    rows.setAttribute("aria-label", "Another list");
+    for (const text of rows.querySelectorAll(".t")) text.textContent = "of another list";
+    window.Turbo.morphElements(host, next);
+    if (after === "reconnect") host.parentElement!.append(host);
+  }, after);
+
+/** Gives the list attributes of its own, and answers the element. */
+const nameList = (page: Page) =>
+  page.locator("#rows").evaluateHandle((rows) => {
+    rows.setAttribute("class", "of-this");
+    rows.setAttribute("aria-label", "This list");
+    rows.setAttribute("aria-describedby", "nothing");
+    return rows;
+  });
+
+for (const { name, after } of [
+  { name: "gives the list the attributes that came for it", after: "nothing" },
+  { name: "does so too for an element that is moved in the same turn", after: "reconnect" },
+] as const) {
+  test(`a morph to another src ${name}`, async ({ page }) => {
+    const { list } = await openList(page);
+    const before = await nameList(page);
+    await morphToAnother(list, after);
+    const rows = page.locator("#rows");
+    await expect(rows).toHaveClass("of-another");
+    await expect(rows).toHaveAttribute("aria-label", "Another list");
+    await expect(rows).not.toHaveAttribute("aria-describedby");
+    expect(await rows.evaluate((rows, old) => rows === old, before)).toBe(true);
+    // With the rows that came with them, and still laid out by the element.
+    await expect(rows.locator(".t").first()).toHaveText("of another list");
+    await expect(rows).toHaveAttribute("data-turbo-virtual-rendered");
+    await expect(rows).toHaveCSS("box-sizing", "border-box");
+    await expectOpenedAtStart(page);
+  });
+}
+
+test("a src changed by a script leaves the attributes of the list", async ({ page }) => {
+  const { list } = await openList(page);
+  await nameList(page);
+  await list.evaluate((host) => host.setAttribute("src", `${host.getAttribute("src")}&other=1`));
+  await expectOpenedAtStart(page);
+  await expectRealRows(page);
+  const rows = page.locator("#rows");
+  await expect(rows).toHaveClass("of-this");
+  await expect(rows).toHaveAttribute("aria-label", "This list");
+  await expect(rows).toHaveAttribute("aria-describedby", "nothing");
+});
+
+test("a src changed as the old list ends takes nothing that a morph brought for the one between", async ({
+  page,
+}) => {
+  const { list } = await openList(page);
+  await nameList(page);
+  await list.evaluate(async (host: TurboVirtualListElement) => {
+    const bundle: string = "/turbo-virtual.js";
+    const { HttpPageSource: Source } = (await import(bundle)) as {
+      HttpPageSource: typeof HttpPageSource;
+    };
+    const http = new Source(host.getAttribute("src")!);
+    await new Promise<void>((asked) => {
+      host.source = {
+        load: (request) => http.load(request),
+        locate(request) {
+          // Given up as the list ends: whoever hears of it names yet another list.
+          request.signal.addEventListener("abort", () => {
+            const src = host.getAttribute("src")!;
+            if (!src.includes("other=1")) throw new Error("given up before the list has ended");
+            host.setAttribute("src", `${src}&third=1`);
+          });
+          asked();
+          return new Promise(() => {});
+        },
+      };
+      void host.reveal("row-900");
+    });
+  });
+  await morphToAnother(list);
+  await expect(list).toHaveAttribute("src", /other=1&third=1/);
+  await expectOpenedAtStart(page);
+  await expectRealRows(page);
+  await expect(page.locator("#rows")).toHaveClass("of-this");
+  await expect(page.locator("#rows")).toHaveAttribute("aria-label", "This list");
+  await expect(page.locator("#rows .t", { hasText: "of another list" })).toHaveCount(0);
+});
+
+test("a src changed as the list takes its new attributes takes no rows that a morph brought", async ({
+  page,
+}) => {
+  const { list } = await openList(page, { tags: ["list-rows", "div"] });
+  await nameList(page);
+  await page.evaluate(() => {
+    // A list element of the application's own, which answers a change of its class.
+    customElements.define(
+      "list-rows",
+      class extends HTMLElement {
+        static observedAttributes = ["class"];
+
+        attributeChangedCallback(_name: string, _old: string | null, value: string | null) {
+          // Not the copy that the morph is made from, which is in no document.
+          if (!this.isConnected || value !== "of-another") return;
+          const host = this.closest("turbo-virtual-list")!;
+          const src = host.getAttribute("src")!;
+          if (src.includes("third=1")) return;
+          if (!src.includes("other=1")) throw new Error("named before the host has another src");
+          host.setAttribute("src", `${src}&third=1`);
+        }
+      },
+    );
+  });
+  await morphToAnother(list);
+  await expect(list).toHaveAttribute("src", /other=1&third=1/);
+  await expectOpenedAtStart(page);
+  await expectRealRows(page);
+  await expect(page.locator("#rows .t", { hasText: "of another list" })).toHaveCount(0);
+});
+
 test("a morph to another src leaves out what cannot be a row", async ({ page }) => {
   const { list } = await openList(page);
   const before = await place(page);
@@ -193,6 +535,34 @@ test("a morph to another src leaves out what cannot be a row", async ({ page }) 
     );
   expect(text.filter(Boolean)).toEqual([]);
 });
+
+for (const { name, attribute, value, stays } of [
+  { name: "an offset that is no number", attribute: "offset", value: "bad", stays: true },
+  { name: "a pin that is no selector", attribute: "pin", value: "][", stays: false },
+]) {
+  test(`an element put back with ${name} takes its list up as it was`, async ({ page }) => {
+    const { list } = await openList(page);
+    const before = await list.evaluate((host: TurboVirtualListElement) => ({
+      count: host.count,
+      version: host.version,
+    }));
+    const after = await list.evaluate(
+      async (host: TurboVirtualListElement, [attribute, value]) => {
+        const parent = host.parentElement!;
+        const next = host.nextSibling;
+        host.remove();
+        host.setAttribute(attribute!, value!);
+        parent.insertBefore(host, next);
+        for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+        return { count: host.count, version: host.version, now: host.getAttribute(attribute!) };
+      },
+      [attribute, value],
+    );
+    // An offset counts for nothing in a list that has its rows. A pin has to be one.
+    expect(after).toEqual({ ...before, now: stays ? value : null });
+    await expectRealRows(page);
+  });
+}
 
 test("disconnecting stops everything", async ({ page }) => {
   // A scroller that stays, and can still be scrolled.
@@ -244,13 +614,13 @@ test("starts when defined before the parser has reached its children", async ({ 
   expect(consoleErrors).toEqual([]);
 });
 
-test("an element that has not started has no keys and no place", async ({ page }) => {
+test("an element that has not started has no rows, no version and no place", async ({ page }) => {
   await openList(page);
   const answers = await page.evaluate(() => {
-    const { keys, place, stale } = document.createElement("turbo-virtual-list");
-    return { keys, place, stale };
+    const { count, version, place, stale } = document.createElement("turbo-virtual-list");
+    return { count, version, place, stale };
   });
-  expect(answers).toEqual({ keys: [], place: null, stale: false });
+  expect(answers).toEqual({ count: 0, version: null, place: null, stale: false });
 });
 
 test("moving the element keeps it working", async ({ page }) => {
@@ -370,3 +740,29 @@ for (const scroller of ["html", "body"] as const) {
     expect((await mountedKeys(page)).length).toBeLessThanOrEqual(40);
   });
 }
+
+test("rows that the server gives a data-index of their own are a slice as any other", async ({
+  page,
+}) => {
+  await page.route(
+    (url) => url.pathname === "/",
+    async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replaceAll('<li id="', '<li data-index="mine" id="');
+      await route.fulfill({ response, body });
+    },
+  );
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/rows") asked.push(url.search);
+  });
+  const { list, row } = await openList(page);
+  await expect(row("row-1")).toHaveAttribute("data-index", "0");
+  await page.evaluate(async () => {
+    for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+  });
+  // Known from the markup, as the rows of any list are: nothing is asked for them.
+  expect(asked).toEqual([]);
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.count)).toBeGreaterThan(0);
+});

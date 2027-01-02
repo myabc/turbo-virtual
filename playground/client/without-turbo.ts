@@ -2,6 +2,7 @@
 // does. The styles come first, as in main.ts.
 import "./playground.css";
 import "turbo-virtual";
+import type { TurboVirtualListElement } from "turbo-virtual";
 import { setBringList } from "./controls.ts";
 import "./go-to.ts";
 import "./retry.ts";
@@ -14,37 +15,28 @@ const hasTurbo = "Turbo" in window;
 document.getElementById("has-turbo")!.textContent = hasTurbo ? "yes" : "no";
 document.getElementById("reload")!.hidden = !hasTurbo;
 
-let latest = 0;
-
 /**
- * Loads the order that the server has now and sets it on the list. Answers whether it did,
- * or null when a later call has come first: that one then answers for the list.
+ * Has the list take over the order that the server has now. Answers whether it did, or
+ * null when a later call has come first: that one then answers for the list.
  */
 async function loadOrder(): Promise<boolean | null> {
-  // Two answers can arrive in either order, and the older one must not win.
-  const call = ++latest;
-  try {
-    const response = await fetch("/order?list=mailbox");
-    if (!response.ok) throw new Error(`The server answered ${response.status}.`);
-    const { keys, version } = (await response.json()) as { keys: string; version: string };
-    if (call !== latest) return null;
-    showOrder(keys, version);
-    return true;
-  } catch {
-    return call === latest ? false : null;
-  }
+  const list = document.querySelector<TurboVirtualListElement>("#list")!;
+  // The list reads the rows in view anew, and with them the count and the version. Of two
+  // calls it heeds the later one, in whatever order their answers come.
+  const { status } = await list.refresh();
+  if (status === "superseded") return null;
+  return status === "committed";
 }
 
-/** Puts an order into the page: on the list, and in the count that the server wrote. */
-function showOrder(keys: string, version: string): void {
-  const list = document.getElementById("list")!;
-  // Nothing in between that waits: the element takes both as one refresh.
-  list.setAttribute("keys", keys);
-  list.setAttribute("version", version);
-  // The element looks after its rows only. With Turbo, the morph brings the new count.
-  const count = keys.split(" ").filter(Boolean).length;
-  document.getElementById("count")!.textContent = count.toLocaleString("en-US");
-}
+// The element looks after its rows only. With Turbo, the morph brings the new count. By
+// the event and not by the call: an order that could not be taken over at first is taken
+// over by `retry()`, long after the call that brought it has answered.
+document.addEventListener("turbo-virtual:refreshed", (event) => {
+  const list = event.target as TurboVirtualListElement;
+  if (list.id !== "list") return;
+  document.getElementById("count")!.textContent = list.count.toLocaleString("en-US");
+  document.getElementById("change-status")!.textContent = "";
+});
 
 setBringList(async () => (await loadOrder()) === true);
 

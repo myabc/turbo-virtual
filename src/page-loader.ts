@@ -1,3 +1,6 @@
+import { validatePageShape } from "./page-shape.ts";
+import type { LocateRequest, Locations } from "./locations.ts";
+
 /** One row as the server rendered it. */
 export interface PageRow {
   /** The row's `id`. A page where it is not the `id` in `html` counts as a failure. */
@@ -6,15 +9,19 @@ export interface PageRow {
   html: string;
 }
 
-/** A slice of rows and the list version they were rendered from. */
+/** A slice of rows, and the order they were rendered from. */
 export interface Page {
-  /** In list order. */
+  /** In list order: as many as were asked for, or as the list has left from `offset`. */
   rows: PageRow[];
+  /** The number of all rows in the list. */
+  count: number;
+  /** Index of the first row: the offset that was asked for, also when no row is left there. */
+  offset: number;
   /**
-   * What the list's `version` attribute is for the same rows; null when unknown. A page with
-   * anything but a string or null counts as a failure.
+   * Names the order: for one `src`, pages with equal versions have the same count and the
+   * same row at every index. Only ever compared for being equal. Never empty.
    */
-  version: string | null;
+  version: string;
 }
 
 /** What a {@link PageSource} is asked for. */
@@ -25,18 +32,48 @@ export interface PageRequest {
   readonly limit: number;
   /** Aborted when the page is no longer wanted. */
   readonly signal: AbortSignal;
+  /** The `id` of the list that asks, when it has one: to pick its answer out of a document. */
+  readonly hostId?: string;
 }
 
 /** Where pages of rows come from. */
 export interface PageSource {
   /**
-   * Fetches the rows from `offset` on. A page with fewer rows than `limit` counts as out
-   * of date, unless the list ends there.
+   * Fetches the rows from `offset` on: `limit` of them, or fewer where the list ends, or
+   * none beyond its end. Scrolling and a refresh ask alike. The list checks the form of
+   * every page, and each row's HTML.
    *
    * @returns The page. A rejection counts as a failure, and is reported as
    * `turbo-virtual:error` unless the page is no longer wanted.
    */
   load(request: PageRequest): Promise<Page>;
+  /**
+   * Finds out where rows are, by their ids, without loading them: for a reveal of a row
+   * that the list has not seen, and to keep hold of rows through a refresh. Optional: a
+   * source without it serves a list that is only scrolled.
+   *
+   * @returns One answer for all the keys, of one order. A rejection counts as a failure of
+   * the lookup, and is reported as `turbo-virtual:locate-error`.
+   */
+  locate?(request: LocateRequest): Promise<Locations>;
+}
+
+/**
+ * Has every page of `source` checked before anyone takes it: its form, and then its rows
+ * by `validateRows`, which needs a document. A page that fails either rejects the load.
+ */
+export function checkedSource(
+  source: () => PageSource,
+  validateRows: (rows: readonly PageRow[]) => void,
+): PageSource {
+  return {
+    async load(request) {
+      const page: unknown = await source().load(request);
+      validatePageShape(page, request);
+      validateRows(page.rows);
+      return page;
+    },
+  };
 }
 
 /** Configuration of a {@link PageLoader}. */
@@ -44,17 +81,27 @@ export interface PageLoaderOptions {
   source: PageSource;
   /** Rows per page. */
   pageSize: number;
-  /** Receives each page that is still current when it arrives. */
-  onPage(offset: number, page: Page): void;
+  /**
+   * Receives each page that is still current when it arrives, and the keys that were
+   * {@link PageLoader.exclude}d while it was on its way.
+   */
+  onPage(offset: number, page: Page, excluded: ReadonlySet<string>): void;
   /** Receives the failure of a request that is still current. */
   onError(offset: number, error: unknown): void;
+}
+
+/** A request that is under way. */
+interface InFlight {
+  controller: AbortController;
+  /** Rows whose HTML has changed since it was made. */
+  excluded: Set<string>;
 }
 
 /** Fetches pages of rows and never delivers a response to a request it has given up. */
 export class PageLoader {
   readonly #options: PageLoaderOptions;
-  // A request is current only while its controller is the one held for its offset.
-  readonly #inFlight = new Map<number, AbortController>();
+  // A request is current only while it is the one held for its offset.
+  readonly #inFlight = new Map<number, InFlight>();
   readonly #failed = new Set<number>();
   #resets = 0;
 
@@ -90,11 +137,22 @@ export class PageLoader {
    * An abort listener can immediately request the same offsets again.
    */
   reset(): void {
+    for (const controller of this.detachAll()) controller.abort();
+  }
+
+  /**
+   * Gives up the requests in flight and forgets failures, as {@link PageLoader.reset}
+   * does, but leaves aborting them to the caller: whoever listens for that can call back
+   * in, and is to find the new state in place by then.
+   *
+   * @returns The controllers of the requests given up. None of them is delivered.
+   */
+  detachAll(): AbortController[] {
     this.#resets++;
-    const previous = [...this.#inFlight.values()];
+    const previous = [...this.#inFlight.values()].map(({ controller }) => controller);
     this.#inFlight.clear();
     this.#failed.clear();
-    for (const controller of previous) controller.abort();
+    return previous;
   }
 
   /** Forgets failures so that the next {@link PageLoader.want} requests them again. */
@@ -108,9 +166,18 @@ export class PageLoader {
    * has failed stays failed until {@link PageLoader.retry}.
    */
   supersede(offset: number): void {
-    const controller = this.#inFlight.get(offset);
+    const request = this.#inFlight.get(offset);
     this.#inFlight.delete(offset);
-    controller?.abort();
+    request?.controller.abort();
+  }
+
+  /**
+   * Notes that the HTML of the row `key` has changed, for the requests that are in flight
+   * now: whichever of them brings the row brings it as it was. None is given up for it,
+   * as nobody knows which one that is, if any. A request made afterwards is not told.
+   */
+  exclude(key: string): void {
+    for (const { excluded } of this.#inFlight.values()) excluded.add(key);
   }
 
   /** Whether the last request for `offset` failed and has not been forgotten. */
@@ -121,19 +188,20 @@ export class PageLoader {
   async #load(offset: number): Promise<void> {
     const { source, pageSize } = this.#options;
     const controller = new AbortController();
-    this.#inFlight.set(offset, controller);
+    const request: InFlight = { controller, excluded: new Set() };
+    this.#inFlight.set(offset, request);
     let page: Page;
     try {
       page = await source.load({ offset, limit: pageSize, signal: controller.signal });
     } catch (error) {
-      if (this.#inFlight.get(offset) !== controller) return;
+      if (this.#inFlight.get(offset) !== request) return;
       this.#inFlight.delete(offset);
       this.#failed.add(offset);
       this.#options.onError(offset, error);
       return;
     }
-    if (this.#inFlight.get(offset) !== controller) return;
+    if (this.#inFlight.get(offset) !== request) return;
     this.#inFlight.delete(offset);
-    this.#options.onPage(offset, page);
+    this.#options.onPage(offset, page, request.excluded);
   }
 }

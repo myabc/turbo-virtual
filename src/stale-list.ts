@@ -8,8 +8,18 @@ const PATIENCE = 10_000;
 export interface StaleListOptions {
   /** Whether the list is still out of date. */
   isStale(): boolean;
-  /** Called when a refresh is no longer to be waited for. */
-  onGivenUp(): void;
+  /**
+   * Whether a refresh has arrived and is not yet taken over or given up: rows are still
+   * being found in what it brought.
+   */
+  isReconciling(): boolean;
+  /**
+   * Called when a refresh is no longer to be waited for.
+   *
+   * @param isOverdue - Whether for the time that it has taken, and not for having come
+   * to nothing: whatever else is under way for the list then takes too long as well.
+   */
+  onGivenUp(isOverdue: boolean): void;
   /**
    * Tells the application. False when nothing is to follow: it cancels that, or takes the
    * list away.
@@ -27,6 +37,8 @@ export interface StaleListOptions {
   onIdle(idle: () => void): void;
   /** Asks for a refresh. */
   requestRefresh(): RefreshRequest;
+  /** Aborts when the run ends that the list is of. Nothing is given up after that. */
+  signal: AbortSignal;
 }
 
 /**
@@ -46,9 +58,12 @@ export class StaleList {
   #isOverdue = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #isFollowingTurbo = false;
+  /** Whether Turbo was idle while the refresh that was asked for was not yet taken over. */
+  #isIdle = false;
 
   constructor(options: StaleListOptions) {
     this.#options = options;
+    options.signal.addEventListener("abort", () => clearTimeout(this.#timer));
     this.recoverChanged();
   }
 
@@ -71,6 +86,7 @@ export class StaleList {
   found(detail: StaleDetail): void {
     this.#refresh = "undecided";
     this.#isOverdue = false;
+    this.#isIdle = false;
     clearTimeout(this.#timer);
     if (!this.#options.report(detail) || !this.#options.recovers()) {
       this.#refresh = "none";
@@ -78,12 +94,15 @@ export class StaleList {
     }
     this.#timer = setTimeout(() => {
       this.#isOverdue = true;
-      this.#options.onGivenUp();
+      this.#options.onGivenUp(true);
     }, PATIENCE);
     this.#request();
   }
 
-  /** Call when a refresh has been applied, whoever asked for it. */
+  /**
+   * Call when a refresh has been applied, whoever asked for it. Its time goes on: the list
+   * can still be stale, with what showed that asked again, which has no other deadline.
+   */
   refreshed(): void {
     if (this.#isRequested && !(this.#options.isStale() && this.#isCanceled)) this.#refresh = "none";
   }
@@ -96,18 +115,41 @@ export class StaleList {
     return this.#refresh instanceof AbortSignal && this.#refresh.aborted;
   }
 
+  /**
+   * Call when a refresh that had arrived has come to nothing: it could not be, or what it
+   * needed could not be found. Whoever waits for it is told, once Turbo is idle.
+   */
+  abandoned(): void {
+    if (!this.#isIdle) return;
+    this.#isIdle = false;
+    this.#turboIdle();
+  }
+
   #turboIdle(): void {
     if (this.#refresh === "none") return;
+    // What Turbo brought is still being worked out: that is waited for as well.
+    if (this.#isRequested && !this.#isCanceled && this.#options.isReconciling()) {
+      this.#isIdle = true;
+      return;
+    }
     const isWanted = this.#options.recovers() && this.#options.isStale();
     if (isWanted && (this.#refresh === "owed" || this.#isCanceled)) this.#request();
     else this.#refresh = "none";
+    if (this.#refresh !== "none") return;
+    // Nothing is waited for any longer, so nothing is given up later either.
+    clearTimeout(this.#timer);
     // A reveal may be waiting for a refresh that has not helped.
-    if (this.#refresh === "none") this.#options.onGivenUp();
+    this.#options.onGivenUp(false);
   }
 
   #request(): void {
     const outcome = this.#options.requestRefresh();
-    if (outcome === "impossible") this.#refresh = "none";
-    else this.#refresh = outcome === "busy" ? "owed" : outcome;
+    if (outcome !== "impossible") {
+      this.#refresh = outcome === "busy" ? "owed" : outcome;
+      return;
+    }
+    this.#refresh = "none";
+    // None is waited for, so none is given up later either.
+    clearTimeout(this.#timer);
   }
 }

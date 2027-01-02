@@ -1,5 +1,5 @@
 import { captureFocus, type FocusRecord, focusRow, restoreFocus, rowOf } from "./focus.ts";
-import { keyOf } from "./renderer.ts";
+import { isUnplaced, keyOf } from "./renderer.ts";
 import { focusHoldsUpdates } from "./row-update.ts";
 
 export const DEFAULT_PIN = ":focus-within, [data-turbo-virtual-pin]";
@@ -54,6 +54,29 @@ export class PinnedRows {
     return this.#keys;
   }
 
+  /**
+   * The rows that are pinned now, read from the DOM. Changes nothing. Also those that are
+   * kept without a place: they are not mounted, and must not be lost all the same.
+   */
+  get current(): ReadonlySet<string> {
+    const keys = pinnedKeys(this.#list, this.selector, true);
+    if (this.#held !== null) keys.add(this.#held);
+    return keys;
+  }
+
+  /** The row that focus is on its way to, whose position has to last until it is mounted. */
+  get awaitsFocus(): string | null {
+    return this.#focus?.key ?? null;
+  }
+
+  /** Lets go of rows that are no longer in the list: nothing is held for them. */
+  release(keys: Iterable<string>): void {
+    for (const key of keys) {
+      if (this.#held === key) this.#held = null;
+      if (this.#deferred === key) this.#deferred = null;
+    }
+  }
+
   /** Whether the row `key` is held, and so has to be left as it is. */
   isHeld(key: string): boolean {
     return key === this.#held || key === this.#deferred;
@@ -64,7 +87,9 @@ export class PinnedRows {
     const blurred = this.#blurred;
     if (blurred?.hidden) {
       // A script may have dropped the pin while renders were suspended.
-      if (this.#canHold(blurred.row, blurred.focusSelector)) this.#held = keyOf(blurred.row);
+      if (this.#canHold(blurred.row, blurred.focusSelector)) {
+        this.#held = keyOf(blurred.row) ?? null;
+      }
       this.#blurred = null;
     } else if (blurred && !blurred.row.contains(this.#list.ownerDocument.activeElement)) {
       this.#blurred = null;
@@ -124,15 +149,16 @@ export class PinnedRows {
       "focusout",
       ({ target, relatedTarget }) => {
         const row = rowOf(this.#list, target as Node);
-        const key = keyOf(row ?? this.#list);
+        const key = row ? keyOf(row) : undefined;
+        const isPinned = key !== undefined && this.#keys.has(key);
         const doc = this.#list.ownerDocument;
-        if (row && doc.activeElement === target && !doc.hasFocus() && this.#keys.has(key)) {
+        if (row && doc.activeElement === target && !doc.hasFocus() && isPinned) {
           // The default pins on focus even when an explicit pin masks the loss of
           // :focus-within at window blur. For a custom selector, infer it from the loss.
           const pinsOnFocus = this.selector === DEFAULT_PIN || !row.matches(this.selector);
           this.#blurred = { row, focusSelector: pinsOnFocus ? this.selector : null, hidden: false };
         }
-        if (isHidden() && this.#keys.has(key)) this.#held = key;
+        if (isHidden() && isPinned) this.#held = key;
         // Focus moving inside the list is judged on arrival: in between, no row has
         // it, and a row that is only passed through would be updated.
         else if (!this.#list.contains(relatedTarget as Node | null)) focusLeftRow();
@@ -253,9 +279,21 @@ function hasMovedOn(doc: Document, record: FocusRecord): boolean {
   return active !== null && active !== doc.body && active !== record.element;
 }
 
-/** Keys of the rows of `list` that match `selector`. */
-function pinnedKeys(list: HTMLElement, selector: string): Set<string> {
-  return new Set([...list.children].filter((row) => row.matches(selector)).map(keyOf));
+/**
+ * Keys of the rows of `list` that match `selector`.
+ *
+ * @param withUnplaced - Whether to count rows that are kept aside until somebody knows
+ * where they go. They stay without being mounted.
+ */
+function pinnedKeys(list: HTMLElement, selector: string, withUnplaced = false): Set<string> {
+  const keys = new Set<string>();
+  for (const row of list.children) {
+    // A placeholder that nobody knows the row of is no row to pin.
+    const counts = withUnplaced || !isUnplaced(row);
+    const key = counts && row.matches(selector) ? keyOf(row) : undefined;
+    if (key !== undefined) keys.add(key);
+  }
+  return keys;
 }
 
 function sameKeys(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {

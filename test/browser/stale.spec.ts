@@ -5,10 +5,14 @@ import {
   type Fixture,
   goTo,
   type ListOptions,
-  openList,
+  openList as open,
   rowRequests,
   showRow,
 } from "./helpers.ts";
+
+/** Every list here can look rows up: these tests reveal rows that the list has not seen. */
+const openList = (page: Parameters<typeof open>[0], options: ListOptions = {}) =>
+  open(page, { locate: true, ...options });
 
 /** An event of the element, as a listener on the document saw it. */
 interface Seen {
@@ -219,7 +223,14 @@ async function freeze(page: Page, path: string, status = 200): Promise<void> {
 /** Scrolls to a row that a page of another version brings, which `reveal` would not answer. */
 async function showStaleRow(page: Page, fixture: Fixture, n: number): Promise<void> {
   await showRow(page, n);
-  await expect(text(fixture, `row-${n}`)).toHaveText(`cards row-${n} rev 0`);
+  // A page of another version is not shown: the list says that it is stale, and the row
+  // comes with the refresh, if one is made.
+  await expect
+    .poll(async () => {
+      const isStale = await fixture.list.evaluate((host: TurboVirtualListElement) => host.stale);
+      return isStale || (await text(fixture, `row-${n}`).count()) > 0;
+    })
+    .toBe(true);
 }
 
 /** Has the list find out that it is stale, without scrolling. */
@@ -302,10 +313,10 @@ for (const mode of ["frame", "page"] as const) {
     const requests = refreshRequests(page);
     await fixture.admin("move", { from: 264, to: 270 });
     expect(await revealLog(page)).toEqual(["stale", "null"]);
-    // The rows are shown all the same, but the next reveal does not trust them either.
-    await expect(text(fixture, "row-265")).toHaveText("cards row-265 rev 0");
+    // Nobody could say where the row is, so the list has not moved; nor does the next reveal.
+    await expect(fixture.row("row-265")).not.toBeAttached();
     expect(await revealLog(page)).toEqual(["null"]);
-    await expect(fixture.row("row-265")).not.toBeFocused();
+    await expect(page.locator("#rows > :focus")).toHaveCount(0);
     expect(requests).toEqual([]);
   });
 }
@@ -402,7 +413,7 @@ for (const isCanceled of [false, true]) {
     const { keys } = await fixture.admin("state");
     const revealed = await fixture.list.evaluateHandle(
       (host: TurboVirtualListElement, [keys, version]) => {
-        host.setAttribute("keys", keys);
+        host.setAttribute("count", keys);
         host.setAttribute("version", version);
         // Undefined until the reveal has ended.
         const reveal: { result: string | null | undefined } = { result: undefined };
@@ -412,7 +423,7 @@ for (const isCanceled of [false, true]) {
         });
         return reveal;
       },
-      [keys.join(" "), version] as const,
+      [String(keys.length), version] as const,
     );
     await expect
       .poll(async () => (await seen(page)).filter(({ type }) => type === "turbo-virtual:error"))
@@ -1110,6 +1121,43 @@ test("a reveal does not wait for a busy Turbo without end", async ({ page }) => 
   expect(requests).toEqual(["/other"]);
 });
 
+test("the time that a list allowed a refresh does not end a reveal of the list after it", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const fixture = await openRecovering(page);
+  const { list } = fixture;
+  await watch(page);
+  const now = () => page.evaluate(() => Date.now());
+  // Turbo is busy for as long as the test takes, so neither list is refreshed.
+  const { held, release } = await holdNext(page, "/other");
+  await page.evaluate(() => window.Turbo.visit("/other"));
+  await held;
+  await goStale(page, fixture);
+  const firstIsStale = await now();
+  await page.clock.runFor(6000);
+  // Another list, in the same element, and out of date in its turn.
+  const secondStarts = await now();
+  await list.evaluate((host) => host.setAttribute("src", `${host.getAttribute("src")}&other=1`));
+  await expect.poll(() => seen(page)).toEqual([STALE_VERSION, STALE_VERSION]);
+  // Kept in the page, so that what is read of it is never late.
+  const reveal = await list.evaluateHandle((host: TurboVirtualListElement) => {
+    const outcome: { answer: string | null } = { answer: "pending" };
+    void host.reveal("row-265").then((row) => (outcome.answer = row?.id ?? null));
+    return outcome;
+  });
+  const answer = () => reveal.evaluate((outcome) => outcome.answer);
+  expect(await answer()).toBe("pending");
+  await page.clock.runFor(firstIsStale + 10_500 - (await now()));
+  // The time of the first list is up, and that of the second is not.
+  expect(await answer()).toBe("pending");
+  expect((await now()) - secondStarts).toBeLessThan(10_000);
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(true);
+  await page.clock.runFor(10_000);
+  expect(await answer()).toBeNull();
+  release();
+});
+
 /** Hides the list, or shows it again. Not by its `style`, which a refresh takes away. */
 const hide = (page: Page, hidden = true) =>
   page.evaluate((hidden) => {
@@ -1124,6 +1172,50 @@ function settled<T>(promise: Promise<T>): () => T | "pending" {
   void promise.then((value) => (result = value));
   return () => result;
 }
+
+test("a reveal on its way to a row does not wait without end for a refresh that looks rows up", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const fixture = await openRecovering(page);
+  await watch(page);
+  // The page that the row is on, then every lookup from when the order has changed.
+  let isChanged = false;
+  let releasePage = () => {};
+  const pageReleased = new Promise<void>((resolve) => (releasePage = resolve));
+  let pageReached = () => {};
+  const pageHeld = new Promise<void>((resolve) => (pageReached = resolve));
+  let lookupReached = () => {};
+  const lookupHeld = new Promise<void>((resolve) => (lookupReached = resolve));
+  await page.route(
+    (url) => url.pathname === "/rows",
+    async (route) => {
+      const { searchParams } = new URL(route.request().url());
+      if (searchParams.has("locate")) {
+        if (!isChanged) return route.fallback();
+        // Never answered.
+        lookupReached();
+        return;
+      }
+      if (searchParams.get("offset") === "0") return route.fallback();
+      pageReached();
+      await pageReleased;
+      return route.fallback();
+    },
+  );
+  const log = settled(revealLog(page));
+  await pageHeld;
+  await fixture.admin("move", { from: 264, to: 270 });
+  isChanged = true;
+  releasePage();
+  await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
+  // The refresh has come, and asks where the rows are that it must not lose.
+  await lookupHeld;
+  expect(log()).toBe("pending");
+  await page.clock.fastForward(PATIENCE);
+  await expect.poll(log).toEqual(["stale", "null"]);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
 
 test("a reveal in a hidden list does not wait for a refresh without end", async ({ page }) => {
   await page.clock.install();
@@ -1141,9 +1233,9 @@ test("a reveal in a hidden list does not wait for a refresh without end", async 
   await expect(fixture.list).toHaveAttribute("version", version);
   await expect(fixture.list).toBeHidden();
   await hide(page, false);
-  // Rendered by the new order, with the list still where the reveal had taken it.
-  await expect(fixture.row("row-265")).toHaveAttribute("data-index", "270");
-  await expectPlace(page, "row-265", 0);
+  // Rendered by the new order, where the reader was: the reveal never came to move them.
+  await expect(fixture.row("row-1")).toHaveAttribute("data-index", "0");
+  await expect(fixture.row("row-265")).not.toBeAttached();
   await expect(page.locator("#rows > :focus")).toHaveCount(0);
 });
 
@@ -1177,11 +1269,11 @@ test("a reveal in a hidden list that is stale resolves null by default", async (
   const fixture = await openList(page);
   await watch(page);
   await fixture.admin("move", { from: 264, to: 270 });
-  await fixture.admin("hold");
+  await fixture.admin("holdlookups");
   const first = settled(revealLog(page));
-  await expect.poll(async () => (await fixture.admin("state")).held).toBeGreaterThan(0);
+  await expect.poll(async () => (await fixture.admin("state")).heldLookups).toBeGreaterThan(0);
   await hide(page);
-  await fixture.admin("release");
+  await fixture.admin("releaselookups");
   await expect.poll(first).toEqual(["stale", "null"]);
   await expect.poll(settled(revealLog(page))).toEqual(["null"]);
 });
@@ -1300,10 +1392,10 @@ test("a reveal resolves null when the stale event is canceled", async ({ page })
   });
   await admin("move", { from: 264, to: 270 });
   expect(await revealLog(page)).toEqual(["stale", "null"]);
-  // The rows are shown all the same, but the next reveal does not trust them either.
-  await expect(row("row-265").locator(".t")).toHaveText("cards row-265 rev 0");
+  // Nobody could say where the row is, so the list has not moved; nor does the next reveal.
+  await expect(row("row-265")).not.toBeAttached();
   expect(await revealLog(page)).toEqual(["null"]);
-  await expect(row("row-265")).not.toBeFocused();
+  await expect(page.locator("#rows > :focus")).toHaveCount(0);
 });
 
 /** Leaves the first page of rows held, with row-20 deleted, and the list stale by another page. */
@@ -1345,10 +1437,14 @@ for (const { key, log } of [
     const { held, release } = await holdNext(page, "/");
     const version = await deleteHeldRow(page, fixture);
     await held;
+    const before = await fixture.list.evaluate((host) => host.scrollTop);
     const revealed = settled(revealLog(page, key));
-    // Shown already, and could be taken for the answer.
-    await expect(fixture.row(key)).toBeInViewport();
-    await expect(fixture.row(key)).not.toBeFocused();
+    // Where the list holds the row to be is in doubt: nobody is moved there meanwhile.
+    await page.evaluate(async () => {
+      for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+    });
+    expect(await fixture.list.evaluate((host) => host.scrollTop)).toBe(before);
+    await expect(fixture.row(key)).not.toBeAttached();
     expect(revealed()).toBe("pending");
     release();
     await expect.poll(revealed).toEqual(log);
@@ -1448,12 +1544,16 @@ for (const { name, key, change } of [
     const result = await fixture.list.evaluate(
       async (host: TurboVirtualListElement, [key, change]) => {
         const server = host.source!;
-        let isRevealing = false;
+        let reveals!: () => void;
+        const revealing = new Promise<void>((resolve) => {
+          reveals = resolve;
+        });
         let isChanged = false;
+        // Another source is asked at once for what showed the list to be stale.
         host.source = {
-          load(request) {
-            // Its answer could show the keys to be right before the reveal has rendered.
-            if (!isRevealing) return new Promise(() => {});
+          async load(request) {
+            // Its answer would show the keys to be right before the reveal has begun.
+            await revealing;
             if (!isChanged) {
               isChanged = true;
               if (change === "source") host.source = server;
@@ -1461,10 +1561,12 @@ for (const { name, key, change } of [
             }
             return server.load(request);
           },
+          locate: (request) => server.locate!(request),
         };
-        isRevealing = true;
         const wasStale = host.stale;
-        const row = await host.reveal(key, { focus: true });
+        const revealed = host.reveal(key, { focus: true });
+        reveals();
+        const row = await revealed;
         return { wasStale, id: row?.id ?? null };
       },
       [key, change] as const,
@@ -1485,11 +1587,22 @@ test("a page with other rows marks the list stale", async ({ page }) => {
   const fixture = await openRecovering(page);
   await watch(page);
   const { version } = await fixture.admin("remove", { id: "row-500" });
+  const count = await fixture.list.evaluate((host: TurboVirtualListElement) => host.count);
+  const refresh = await holdNext(page, "/");
+  const rendersBefore = await page.evaluate(() => window.renders);
   // The new version with the old keys, so that only the rows can tell.
   await fixture.list.evaluate((host, version) => host.setAttribute("version", version), version);
-  await goTo(page, "row-900");
-  await fixture.expectKeysMatchServer();
-  await expect(fixture.row("row-900")).toHaveAttribute("data-index", "898");
+  await showStaleRow(page, fixture, 900);
+  await expect.poll(() => seen(page)).toEqual([{ type: "turbo-virtual:stale", reason: "rows" }]);
+  // The refresh that follows states the same version with another count, which cannot be
+  // either: the list stays as it is, and stale, until another version comes. Stale it is
+  // before that refresh comes as well, so only after it does that say anything.
+  await refresh.held;
+  refresh.release();
+  await expect.poll(() => page.evaluate(() => window.renders)).toBeGreaterThan(rendersBefore);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  await expect(fixture.list).toHaveJSProperty("stale", true);
+  await expect(fixture.list).toHaveJSProperty("count", count);
   expect(await seen(page)).toEqual([{ type: "turbo-virtual:stale", reason: "rows" }]);
 });
 
@@ -1627,7 +1740,7 @@ test("a failed page reports an error and can be retried", async ({ page }) => {
       {
         type: "turbo-virtual:error",
         offset: 896,
-        error: expect.stringMatching(/offset=896 answered 500$/),
+        error: expect.stringMatching(/offset=896&limit=32 answered 500$/),
       },
     ]);
   const placeholders = page.locator("#rows > .placeholder");
@@ -1643,10 +1756,13 @@ test("a failed page reports an error and can be retried", async ({ page }) => {
 
 /** HTML that a page source can give for row-4 and that is not that row, with the error. */
 const brokenRows: Record<string, [html: string, error: string]> = {
-  "with nothing in it": ["", 'Row "row-4" has no element'],
-  "that is no element": ["text only", 'Row "row-4" has no element'],
+  "with nothing in it": ["", 'Row "row-4" has 0 elements, not one'],
+  "that is no element": [
+    "text only",
+    "Only rows, whitespace and comments may be in a list of rows",
+  ],
   "with another id": [`<li id="other">Other</li>`, 'Row "row-4" has the id "other"'],
-  "without an id": ["<li>Other</li>", 'Row "row-4" has the id ""'],
+  "without an id": ["<li>Other</li>", "Every row needs an id without whitespace"],
 };
 for (const [name, [html, error]] of Object.entries(brokenRows)) {
   test(`a page with a row ${name} has failed`, async ({ page }) => {
@@ -1667,6 +1783,7 @@ for (const [name, [html, error]] of Object.entries(brokenRows)) {
           isBroken = false;
           return page;
         },
+        locate: (request) => original.locate!(request),
       };
     }, html);
     await expect
@@ -1706,7 +1823,10 @@ for (const [name, version] of [
         },
       };
     }, version);
-    const error = "The version of a page has to be a string or null";
+    const error =
+      version === undefined
+        ? "The count of a page has to be a whole number, 0 or more"
+        : "The version of a page has to be a string that is not empty";
     await expect
       .poll(() => seen(page))
       .toEqual([{ type: "turbo-virtual:error", offset: 0, error }]);
@@ -1719,26 +1839,6 @@ for (const [name, version] of [
   });
 }
 
-test("a custom source with a null version can update rows without making the list stale", async ({
-  page,
-}) => {
-  const fixture = await openList(page);
-  await fixture.admin("bump", { id: "row-4" });
-  await watch(page);
-  await fixture.list.evaluate((host: TurboVirtualListElement) => {
-    const original = host.source!;
-    host.source = {
-      async load(request) {
-        return { ...(await original.load(request)), version: null };
-      },
-    };
-  });
-
-  await expect(text(fixture, "row-4")).toHaveText("cards row-4 rev 1");
-  expect(await seen(page)).toEqual([]);
-  expect(await fixture.list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(false);
-});
-
 test("a custom source with a different string version still makes the list stale", async ({
   page,
 }) => {
@@ -1748,7 +1848,7 @@ test("a custom source with a different string version still makes the list stale
     const original = host.source!;
     host.source = {
       async load(request) {
-        return { ...(await original.load(request)), version: "" };
+        return { ...(await original.load(request)), version: "another" };
       },
     };
   });
@@ -1781,11 +1881,17 @@ test("a response from before a refresh is discarded", async ({ page }) => {
   expect(await seen(page)).toEqual([]);
 });
 
-test("keys answers the order of the list", async ({ page }) => {
+test("count and version answer the order of the list", async ({ page }) => {
   const { admin, list, refresh } = await openList(page);
-  const { keys } = await admin("move", { from: 1500, to: 10 });
+  const read = () =>
+    list.evaluate((host: TurboVirtualListElement) => ({
+      count: host.count,
+      version: host.version,
+    }));
+  const before = await admin("state");
+  expect(await read()).toEqual({ count: before.count, version: before.version });
+  await admin("remove", { id: "row-1500" });
+  const { count, version } = await admin("state");
   await refresh();
-  await expect
-    .poll(() => list.evaluate((host: TurboVirtualListElement) => host.keys))
-    .toEqual(keys);
+  await expect.poll(read).toEqual({ count, version });
 });

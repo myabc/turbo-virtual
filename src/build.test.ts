@@ -45,14 +45,21 @@ test("the types cover the element and its page source", async () => {
     .map((name) => name.trim());
   expect(exported.toSorted()).toEqual([
     "HttpPageSource",
+    "HttpPageSourceOptions",
     "LoadErrorDetail",
+    "LocateErrorDetail",
+    "LocateRequest",
+    "Locations",
     "Page",
     "PageRequest",
     "PageRow",
     "PageSource",
     "Place",
+    "RefreshDetail",
+    "RefreshResult",
     "RevealAlign",
     "RevealOptions",
+    "RowLocation",
     "StaleDetail",
     "TurboVirtualListElement",
   ]);
@@ -60,12 +67,22 @@ test("the types cover the element and its page source", async () => {
   expect(types.replaceAll(lists, "")).not.toMatch(/\bexport\b/);
 });
 
+test("the error for a lookup whose parts disagree stays inside the package", async () => {
+  expect(await read("index.d.ts")).not.toContain("InconsistentLookup");
+  const module = await read("index.js");
+  const exported = [...module.matchAll(/^export \{([^}]*)\}/gm)]
+    .flatMap(([, names]) => names!.split(","))
+    .map((name) => name.trim());
+  expect(exported.toSorted()).toEqual(["HttpPageSource", "TurboVirtualListElement"]);
+  expect(module.replaceAll(/^export \{[^}]*\};?$/gm, "")).not.toMatch(/^export\b/m);
+});
+
 test("the types put the element and its events in the DOM's own maps", async () => {
   const types = await read("index.d.ts");
   expect(types).toContain("declare global");
   expect(types).toMatch(/interface HTMLElementTagNameMap \{\s*"turbo-virtual-list":/);
   expect(types).toMatch(
-    /interface GlobalEventHandlersEventMap \{\s*"turbo-virtual:stale":[^}]*"turbo-virtual:error":/,
+    /interface GlobalEventHandlersEventMap \{\s*"turbo-virtual:stale":[^}]*"turbo-virtual:error":[^}]*"turbo-virtual:locate-error":[^}]*"turbo-virtual:refreshed":/,
   );
 });
 

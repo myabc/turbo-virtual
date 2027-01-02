@@ -17,6 +17,22 @@ describe("mailbox", () => {
     expect(list.page(10_016)).toHaveLength(0);
   });
 
+  test("a page has as many messages as are asked for", () => {
+    const list = mailbox(100);
+    expect(list.page(5, 3).map(({ id }) => id)).toEqual(["msg_6", "msg_7", "msg_8"]);
+    expect(list.page(98, 10).map(({ id }) => id)).toEqual(["msg_99", "msg_100"]);
+  });
+
+  test("a message is found where it is in the order, also after a change", () => {
+    const list = mailbox(100);
+    expect(list.indexOf("msg_40")).toBe(39);
+    expect(list.indexOf("msg_0")).toBe(-1);
+    list.add();
+    expect(list.indexOf("msg_40")).toBe(40);
+    list.remove("msg_40");
+    expect(list.indexOf("msg_40")).toBe(-1);
+  });
+
   test("an edit keeps the version; a structural change gives a new one", () => {
     const list = mailbox();
     let version = list.version;

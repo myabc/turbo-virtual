@@ -22,7 +22,11 @@ export function startStatus(): void {
   new PerformanceObserver((entries) => {
     for (const { name } of entries.getEntries()) {
       const url = new URL(name);
-      if (url.pathname === "/rows") log(requests, `offset ${url.searchParams.get("offset")}`);
+      if (url.pathname !== "/rows") continue;
+      const ids = url.searchParams.get("locate");
+      // A lookup goes where the pages come from, and has no offset.
+      if (ids === null) log(requests, `offset ${url.searchParams.get("offset")}`);
+      else log(requests, `lookup of ${ids.split(" ").length}`);
     }
   }).observe({ type: "resource", buffered: true });
 
@@ -88,9 +92,9 @@ function write(): void {
   if (!watched?.isConnected) return;
   const rows = watched.querySelectorAll("[data-turbo-virtual-list] > [id]");
   part("mounted").textContent = String(rows.length);
-  part("total").textContent = String(watched.keys.length);
+  part("total").textContent = String(watched.count);
   part("place").textContent = describe(watched.place);
-  part("version").textContent = watched.getAttribute("version");
+  part("version").textContent = watched.version;
   part("stale").textContent = watched.stale ? "yes" : "no";
 }
 

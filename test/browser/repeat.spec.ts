@@ -1,5 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import { expectPlace, goTo, openList } from "./helpers.ts";
+import { expectPlace, goTo, openList as open, type ListOptions } from "./helpers.ts";
+
+/** Every list here can look rows up: these tests reveal rows that the list has not seen. */
+const openList = (page: Parameters<typeof open>[0], options: ListOptions = {}) =>
+  open(page, { locate: true, ...options });
 
 declare global {
   interface Window {

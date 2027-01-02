@@ -1,0 +1,77 @@
+name: Pagination performance
+
+on:
+  # By hand only: the measurements take long, and their timings are to be read,
+  # not to fail a pull request.
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: Rows in the list that is measured
+        required: true
+        default: "100000"
+      runs:
+        description: Samples for each case
+        required: true
+        default: "5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pagination-performance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # One machine for each browser, so that none waits for another and one that
+  # fails leaves the others' results.
+  measure:
+    name: Measure (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    env:
+      TURBO_VIRTUAL_PERF: "1"
+      TURBO_VIRTUAL_PERF_N: ${{ inputs.rows }}
+      TURBO_VIRTUAL_PERF_RUNS: ${{ inputs.runs }}
+      TURBO_VIRTUAL_PERF_OUT: pagination-performance-${{ matrix.browser }}.json
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+      # The small cases that every pull request runs come first in the file; the
+      # measurements follow, and fail only on what is the same every time.
+      - run: pnpm exec playwright test test/browser/pagination-performance.spec.ts --project=${{ matrix.browser }} --workers=1
+      - name: Results in the summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Pagination performance, ${{ matrix.browser }}, $TURBO_VIRTUAL_PERF_N rows"
+            echo
+            if [ -f "$TURBO_VIRTUAL_PERF_OUT" ]; then
+              echo '```json'
+              cat "$TURBO_VIRTUAL_PERF_OUT"
+              echo
+              echo '```'
+            else
+              echo 'No results were written.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: pagination-performance-${{ matrix.browser }}-${{ github.sha }}
+          path: |
+            pagination-performance-${{ matrix.browser }}.json
+            test-results
+          if-no-files-found: warn

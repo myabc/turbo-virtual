@@ -8,7 +8,7 @@ const PATIENCE = 10_000;
 
 /** A list that is stale, and a Turbo that is busy until told otherwise. */
 function setup({ recovers = true } = {}) {
-  const is = { stale: true, recovering: recovers };
+  const is = { stale: true, recovering: recovers, reconciling: false };
   let tellIdle = () => {};
   const report = vi.fn<(detail: StaleDetail) => boolean>(() => true);
   const onIdle = vi.fn((idle: () => void) => {
@@ -17,21 +17,32 @@ function setup({ recovers = true } = {}) {
   const requestRefresh = vi.fn<() => RefreshRequest>(() => "busy");
   /** For each call of `onGivenUp`, whether the list still counted as being refreshed. */
   const givenUp: boolean[] = [];
+  /** For each of those calls, whether it was for the time that the refresh has taken. */
+  const overdue: boolean[] = [];
+  const run = new AbortController();
   const list = new StaleList({
     isStale: () => is.stale,
-    onGivenUp: () => givenUp.push(list.isBeingRefreshed),
+    isReconciling: () => is.reconciling,
+    onGivenUp: (isOverdue) => {
+      givenUp.push(list.isBeingRefreshed);
+      overdue.push(isOverdue);
+    },
     report,
     recovers: () => is.recovering,
     onIdle,
     requestRefresh,
+    signal: run.signal,
   });
   return {
     list,
+    /** Ends the run of the element that the list belongs to. */
+    end: () => run.abort(),
     is,
     report,
     onIdle,
     requestRefresh,
     givenUp,
+    overdue,
     find: () => list.found({ reason: "version" }),
     idle: () => tellIdle(),
     /** Sets or removes `recover`, and says so, as the element does. */
@@ -54,6 +65,65 @@ describe("StaleList", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  describe("when Turbo is idle and the refresh is not yet taken over", () => {
+    test("idle Turbo still has an outstanding lookup", () => {
+      const { list, is, find, idle, start, givenUp, requestRefresh } = setup();
+      start();
+      find();
+      // What Turbo brought waits for rows to be found in it.
+      is.reconciling = true;
+      idle();
+      expect(list.isBeingRefreshed).toBe(true);
+      expect(givenUp).toEqual([]);
+      // It comes to nothing: nobody is to wait any longer, and no refresh is asked for again.
+      is.reconciling = false;
+      list.abandoned();
+      expect(givenUp).toEqual([false]);
+      expect(list.isBeingRefreshed).toBe(false);
+      expect(requestRefresh).toHaveBeenCalledTimes(1);
+      idle();
+      vi.advanceTimersByTime(PATIENCE);
+      expect(givenUp).toEqual([false]);
+    });
+
+    test("a refresh that is taken over after Turbo is idle ends the wait without giving up", () => {
+      const { list, is, find, idle, start, givenUp } = setup();
+      start();
+      find();
+      is.reconciling = true;
+      idle();
+      is.reconciling = false;
+      is.stale = false;
+      list.refreshed();
+      expect(list.isBeingRefreshed).toBe(false);
+      expect(givenUp).toEqual([]);
+    });
+
+    test("a refresh that comes to nothing while Turbo is busy is given up when Turbo is idle", () => {
+      const { list, is, find, idle, start, givenUp } = setup();
+      start();
+      find();
+      is.reconciling = true;
+      is.reconciling = false;
+      list.abandoned();
+      expect(givenUp).toEqual([]);
+      expect(list.isBeingRefreshed).toBe(true);
+      idle();
+      expect(givenUp).toEqual([false]);
+    });
+
+    test("the wait still ends after its time, however long the lookup takes", () => {
+      const { list, is, find, idle, start, givenUp } = setup();
+      start();
+      find();
+      is.reconciling = true;
+      idle();
+      vi.advanceTimersByTime(PATIENCE);
+      expect(givenUp).toEqual([false]);
+      expect(list.isBeingRefreshed).toBe(false);
+    });
   });
 
   describe("when the list is found stale", () => {
@@ -150,9 +220,9 @@ describe("StaleList", () => {
       requestRefresh.mockReturnValue("impossible");
       find();
       expect(list.isBeingRefreshed).toBe(false);
-      expect(givenUp).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
       vi.advanceTimersByTime(PATIENCE);
-      expect(givenUp).toEqual([false]);
+      expect(givenUp).toEqual([]);
     });
 
     test("is over once it has been applied", () => {
@@ -165,6 +235,8 @@ describe("StaleList", () => {
       idle();
       expect(requestRefresh).toHaveBeenCalledTimes(1);
       expect(givenUp).toEqual([]);
+      // The list is still stale: what showed that is asked again, for which there is no
+      // other deadline.
       vi.advanceTimersByTime(PATIENCE);
       expect(givenUp).toEqual([false]);
     });
@@ -177,8 +249,9 @@ describe("StaleList", () => {
       expect(requestRefresh).toHaveBeenCalledTimes(1);
       expect(list.isBeingRefreshed).toBe(false);
       expect(givenUp).toEqual([false]);
+      // Told once: nothing is waited for any longer.
       vi.advanceTimersByTime(PATIENCE);
-      expect(givenUp).toEqual([false, false]);
+      expect(givenUp).toEqual([false]);
     });
   });
 
@@ -289,9 +362,62 @@ describe("StaleList", () => {
       find();
       expect(report).toHaveBeenCalledTimes(2);
     });
+
+    test.each<[string, (list: ReturnType<typeof setup>) => void]>([
+      ["is still to be asked for", ({ find }) => find()],
+      [
+        "is under way",
+        ({ start, find }) => {
+          start();
+          find();
+        },
+      ],
+      [
+        "has been applied",
+        ({ start, find, list }) => {
+          start();
+          find();
+          list.refreshed();
+        },
+      ],
+    ])("are off once the run has ended, while the refresh %s", (_name, until) => {
+      const all = setup();
+      until(all);
+      expect(vi.getTimerCount()).toBe(1);
+      all.end();
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(PATIENCE);
+      expect(all.givenUp).toEqual([]);
+    });
+
+    test("are off when asking for the refresh ends the run", () => {
+      const { requestRefresh, givenUp, find, end } = setup();
+      requestRefresh.mockImplementation(() => {
+        expect(vi.getTimerCount()).toBe(1);
+        end();
+        return "busy";
+      });
+      find();
+      expect(requestRefresh).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(PATIENCE);
+      expect(givenUp).toEqual([]);
+    });
   });
 
   describe("after 10 seconds", () => {
+    test("says that the refresh is given up for the time it has taken, and not otherwise", () => {
+      const { overdue, find, idle, is } = setup();
+      find();
+      vi.advanceTimersByTime(PATIENCE);
+      expect(overdue).toEqual([true]);
+      // One that comes to nothing before that is given up at once, for that.
+      find();
+      is.stale = false;
+      idle();
+      expect(overdue).toEqual([true, false]);
+    });
+
     test.each(["owed", "canceled"])("a refresh that is %s is given up, but still made", (state) => {
       const { list, requestRefresh, givenUp, find, idle, start } = setup();
       const request = state === "canceled" ? start() : null;

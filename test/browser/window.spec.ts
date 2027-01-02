@@ -3,12 +3,17 @@ import type { TurboVirtualListElement } from "../../src/turbo-virtual-list-eleme
 import {
   expectPlace,
   mountedKeys,
-  openList,
+  openList as open,
   place,
   rowRequests,
   showRow,
   toEnd,
+  type ListOptions,
 } from "./helpers.ts";
+
+/** Every list here can look rows up: these tests reveal rows that the list has not seen. */
+const openList = (page: Parameters<typeof open>[0], options: ListOptions = {}) =>
+  open(page, { locate: true, ...options });
 
 const placeholders = (page: Page) => page.locator("#rows > .placeholder");
 
@@ -29,11 +34,13 @@ interface Changes {
   attributes?: Record<string, string | null>;
   /** Removes the id of one inline row. */
   dropRowId?: boolean;
+  /** Gives one inline row the id of another. */
+  duplicateRow?: boolean;
 }
 
 /** Replaces the host with the server's markup for it, changed before it connects. */
 async function connectFresh(page: Page, changes: Changes): Promise<void> {
-  await page.evaluate(async ({ attributes = {}, dropRowId = false }) => {
+  await page.evaluate(async ({ attributes = {}, dropRowId = false, duplicateRow = false }) => {
     const html = await (await fetch(location.href)).text();
     const parsed = new DOMParser().parseFromString(html, "text/html");
     const host = document.importNode(parsed.querySelector("#list")!, true);
@@ -42,6 +49,7 @@ async function connectFresh(page: Page, changes: Changes): Promise<void> {
       else host.setAttribute(name, value);
     }
     if (dropRowId) host.querySelector("#row-5")!.removeAttribute("id");
+    if (duplicateRow) host.querySelector("#row-5")!.id = "row-4";
     // A property, unlike an attribute, does not outlive the element.
     for (const row of host.querySelectorAll("li")) Object.assign(row, { inline: true });
     document.querySelector("#list")!.replaceWith(host);
@@ -204,23 +212,17 @@ test("a reader who left the end of a thread is not taken back", async ({ page })
   await expectPlace(page, before.key, before.offset);
 });
 
-test("a missing row does not blank the rest of its page", async ({ page }) => {
-  const { admin, row } = await openList(page);
+test("a page of another count than the list's is not shown", async ({ page }) => {
+  const { admin, list, row } = await openList(page);
   await admin("remove", { id: "row-500" });
   await showRow(page, 500);
-  await expect(row("row-501").locator(".t")).toHaveText("cards row-501 rev 0");
-  await expect(placeholders(page)).toHaveCount(1);
-
-  // Far enough for the cache to let go of that page.
-  for (let step = 0; step < 14; step++) {
-    const n = 1000 + step * 32;
-    await showRow(page, n);
-    await expect(row(`row-${n + 5}`).locator(".t")).toHaveText(`cards row-${n + 5} rev 0`);
-  }
-
-  await showRow(page, 500);
-  await expect(row("row-501").locator(".t")).toHaveText("cards row-501 rev 0");
-  await expect(placeholders(page)).toHaveCount(1);
+  // Under the same version it cannot be: nothing of it is believed, row or position.
+  await expect.poll(() => list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(true);
+  await expect(row("row-501")).toHaveCount(0);
+  await expect(
+    page.locator('#rows > [data-index="500"][data-turbo-virtual-placeholder]'),
+  ).toHaveCount(1);
+  await expect(page.locator("#rows > [id]")).toHaveCount(0);
 });
 
 test("requests settle when the window is larger than several pages", async ({ page }) => {
@@ -340,8 +342,33 @@ test("a render measures each row once", async ({ page }) => {
 });
 
 const mistakes: Record<string, [Changes, error: string]> = {
-  "duplicate keys": [{ attributes: { keys: "row-1 row-1" } }, "Keys must be unique"],
+  "the keys of earlier releases": [
+    { attributes: { keys: "row-1 row-2" } },
+    "The keys attribute is no longer read",
+  ],
+  "no count": [{ attributes: { count: null } }, "The count attribute is required"],
+  "a count that is no number": [
+    { attributes: { count: "1e3" } },
+    'The count attribute has to be an unsigned whole number, not "1e3"',
+  ],
+  "more rows than the count": [
+    { attributes: { count: "31" } },
+    "32 rows from the offset 0 do not fit in a list of 31",
+  ],
+  "an offset that is no number": [
+    { attributes: { offset: "-1" } },
+    'The offset attribute has to be an unsigned whole number, not "-1"',
+  ],
+  "rows past the end": [
+    { attributes: { offset: "1990" } },
+    "32 rows from the offset 1990 do not fit in a list of 2000",
+  ],
+  "a list too long to lay out": [
+    { attributes: { count: "9007199254740991" } },
+    "A list of 9007199254740991 rows is too long to lay out",
+  ],
   "a row without id": [{ dropRowId: true }, "Every row needs an id"],
+  "a row twice": [{ duplicateRow: true }, "The id of every row has to be unique"],
   "no src": [{ attributes: { src: null } }, "The src attribute is required"],
   "no version": [{ attributes: { version: null } }, "The version attribute is required"],
 };
@@ -459,6 +486,31 @@ test("rows that are forms warn when they are only loaded", async ({ page }) => {
   expect(warnings[0]).toContain("form");
 });
 
+test("rows that are forms warn when they come after a comment", async ({ page }) => {
+  const { list } = await openList(page, { tags: ["div", "form"] });
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.text().startsWith("turbo-virtual-list: ")) warnings.push(message.text());
+  });
+  await page.evaluate(() => {
+    const old = document.querySelector<TurboVirtualListElement>("#list")!;
+    const fresh = old.cloneNode(true) as HTMLElement;
+    fresh.querySelector("#rows")!.replaceChildren();
+    const server = old.source!;
+    old.replaceWith(fresh);
+    document.querySelector<TurboVirtualListElement>("#list")!.source = {
+      async load(request) {
+        const page = await server.load(request);
+        const rows = page.rows.map((row) => ({ ...row, html: `<!-- a row -->\n${row.html}` }));
+        return { ...page, rows };
+      },
+    };
+  });
+  await expect(list.locator("#rows > form").first()).toBeAttached();
+  await expect.poll(() => warnings.length).toBe(1);
+  expect(warnings[0]).toContain("form");
+});
+
 test("rows that are forms warn when a refresh brings them", async ({ page }) => {
   const { admin, refresh } = await openList(page, { tags: ["div", "form"] });
   const warnings: string[] = [];
@@ -534,36 +586,12 @@ test("a margin on every row but the first warns once a row is prepended", async 
   expect(warnings[0]).toContain("margin");
 });
 
-test("keys may be separated by any run of whitespace", async ({ page }) => {
-  const { list, row } = await openList(page);
-  await expect(row("row-2")).toHaveAttribute("data-index", "1");
-  // As a template with a line and an indent for each id would write them.
-  await list.evaluate((host) => {
-    const keys = host.getAttribute("keys")!.split(" ");
-    host.setAttribute("keys", `\n    ${keys.join("\n\t    ")}  \n`);
-  });
-  const found = await list.evaluate(async (host) => {
-    const row = await (host as TurboVirtualListElement).reveal("row-300");
-    return row?.id;
-  });
-  expect(found).toBe("row-300");
-  await expect(row("row-300")).toHaveAttribute("data-index", "299");
-  await expect(row("row-300")).toBeInViewport();
-});
-
-test("changed keys reorder the mounted rows", async ({ page }) => {
-  const { admin, list, row } = await openList(page);
+test("another order reorders the mounted rows", async ({ page }) => {
+  const { admin, refresh, row } = await openList(page);
   await expect(row("row-2")).toHaveAttribute("data-index", "1");
   await row("row-2").evaluate((element) => element.setAttribute("data-tagged", ""));
-  // On the server too, or the list would find itself stale and be put back.
-  const { keys, version } = await admin("move", { from: 1, to: 0 });
-  await list.evaluate(
-    (host, [keys, version]) => {
-      host.setAttribute("keys", keys);
-      host.setAttribute("version", version);
-    },
-    [keys.join(" "), version] as const,
-  );
+  await admin("move", { from: 1, to: 0 });
+  await refresh();
   await expect
     .poll(async () => (await mountedKeys(page)).slice(0, 3))
     .toEqual(["row-2", "row-1", "row-3"]);

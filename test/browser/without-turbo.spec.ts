@@ -7,11 +7,15 @@ import {
   type ListOptions,
   type Markup,
   mountedKeys,
-  openList,
+  openList as open,
   rowRequests,
   serveMarkup,
   showRow,
 } from "./helpers.ts";
+
+/** Every list here can look rows up: these tests reveal rows that the list has not seen. */
+const openList = (page: Parameters<typeof open>[0], options: ListOptions = {}) =>
+  open(page, { locate: true, ...options });
 
 const errors: Error[] = [];
 
@@ -52,10 +56,10 @@ async function expectRowsMatchServer(page: Page, { admin }: Fixture): Promise<vo
 async function takeOrder({ list }: Fixture, keys: string[], version: string): Promise<void> {
   await list.evaluate(
     (host, [keys, version]) => {
-      host.setAttribute("keys", keys);
+      host.setAttribute("count", keys);
       host.setAttribute("version", version);
     },
-    [keys.join(" "), version] as const,
+    [String(keys.length), version] as const,
   );
 }
 
@@ -141,6 +145,47 @@ test("without Turbo, a mounted row takes its new content", async ({ page }) => {
   await expect(fixture.row("row-900").locator(".t")).toHaveText("cards row-900 rev 1");
   await expect(fixture.row("row-900")).toHaveAttribute("data-tagged");
   await expectPlace(page, "row-900", 0);
+});
+
+test("without Turbo, a list that is moved keeps the elements in its rows, and what is typed there", async ({
+  page,
+}) => {
+  const fixture = await openWithoutTurbo(page);
+  const { admin, list, row } = fixture;
+  const input = row("row-2").locator("input");
+  await input.fill("unsent");
+  await input.evaluate((field: HTMLInputElement) => {
+    field.setSelectionRange(2, 4);
+    // Nothing holds the row: it may take new content.
+    field.blur();
+  });
+  const field = await input.elementHandle();
+  const element = await row("row-2").elementHandle();
+  // Only what stayed in the list can show.
+  await admin("hold");
+  await list.evaluate(async (host) => {
+    host.parentElement!.append(host);
+    for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+  });
+  const kept = () =>
+    input.evaluate(
+      (now: HTMLInputElement, [field, element]) => ({
+        isSameRow: now.closest("li") === element,
+        isSameField: now === field,
+        value: now.value,
+        selection: [now.selectionStart, now.selectionEnd],
+      }),
+      [field, element] as const,
+    );
+  const expected = { isSameRow: true, isSameField: true, value: "unsent", selection: [2, 4] };
+  await expect(row("row-2")).toHaveAttribute("data-index", "1");
+  expect(await kept()).toEqual(expected);
+  // Nor does the page that is asked for again change what is the same.
+  await admin("release");
+  await admin("bump", { id: "row-3" });
+  await list.evaluate((host: TurboVirtualListElement) => host.invalidate());
+  await expect(row("row-3").locator(".t")).toHaveText("cards row-3 rev 1");
+  expect(await kept()).toEqual(expected);
 });
 
 test("without Turbo, a row that has focus takes its new content", async ({ page }) => {
@@ -263,7 +308,7 @@ async function openAdoptedList(
       const { keys, version } = await admin("remove", { id: "row-3" });
       await adopted.evaluate(
         (host, { keys, version, moveFocus }) => {
-          host.setAttribute("keys", keys);
+          host.setAttribute("count", keys);
           host.setAttribute("version", version);
           // Leave the frame after focus was recorded but before the queued render.
           if (moveFocus) {
@@ -274,7 +319,7 @@ async function openAdoptedList(
             button.focus();
           }
         },
-        { keys: keys.join(" "), version, moveFocus },
+        { keys: String(keys.length), version, moveFocus },
       );
       await expect(editor).not.toBeAttached();
     },
@@ -518,9 +563,10 @@ for (const mode of ["page", "frame"] as const) {
       ]),
     );
     expect(answer).toBeNull();
-    // It goes on showing rows.
+    // Pages of another order are not shown: where none are held, placeholders stay.
     await showRow(page, 600);
-    await expect(fixture.row("row-600").locator(".t")).toHaveText("cards row-600 rev 0");
+    await expect(page.locator("#rows > .placeholder").first()).toBeAttached();
+    await expect(fixture.row("row-600")).not.toBeAttached();
     expect(await isStale(fixture)).toBe(true);
     expect(await reasons()).toEqual(["version"]);
     expect(requests.filter((path) => path !== "/rows")).toEqual([]);
