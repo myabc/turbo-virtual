@@ -1502,13 +1502,23 @@ test("a page with other rows marks the list stale", async ({ page }) => {
   const fixture = await openRecovering(page);
   await watch(page);
   const { version } = await fixture.admin("remove", { id: "row-500" });
+  const count = await fixture.list.evaluate((host: TurboVirtualListElement) => host.count);
+  const refresh = await holdNext(page, "/");
+  const rendersBefore = await page.evaluate(() => window.renders);
   // The new version with the old keys, so that only the rows can tell.
   await fixture.list.evaluate((host, version) => host.setAttribute("version", version), version);
   await showStaleRow(page, fixture, 900);
   await expect.poll(() => seen(page)).toEqual([{ type: "turbo-virtual:stale", reason: "rows" }]);
   // The refresh that follows states the same version with another count, which cannot be
-  // either: the list stays as it is, and stale, until another version comes.
+  // either: the list stays as it is, and stale, until another version comes. Stale it is
+  // before that refresh comes as well, so only after it does that say anything.
+  await refresh.held;
+  refresh.release();
+  await expect.poll(() => page.evaluate(() => window.renders)).toBeGreaterThan(rendersBefore);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
   await expect(fixture.list).toHaveJSProperty("stale", true);
+  await expect(fixture.list).toHaveJSProperty("count", count);
+  expect(await seen(page)).toEqual([{ type: "turbo-virtual:stale", reason: "rows" }]);
 });
 
 for (const { name, respond, rethrown } of [

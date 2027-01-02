@@ -331,7 +331,14 @@ test("a refresh that cannot be read leaves nothing behind for the next one", asy
     },
     { times: 1 },
   );
-  await page.evaluate(() => window.Turbo.visit(location.href, { action: "replace" }));
+  // Until the visit has ended: the host has the version that is expected before it as well.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        document.addEventListener("turbo:load", () => resolve(), { once: true });
+        window.Turbo.visit(location.href, { action: "replace" });
+      }),
+  );
   // The host says again what the list has: nothing of what came counts.
   await expect(list).toHaveAttribute("version", committed);
   await expectPlace(page, "row-264", 30);

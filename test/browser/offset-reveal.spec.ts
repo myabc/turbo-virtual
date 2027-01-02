@@ -386,7 +386,11 @@ test("a source that does not heed the signal cannot move a reveal that has ended
   await list.evaluate((host: TurboVirtualListElement) => {
     const own = host.source!;
     const waiting: Array<() => void> = [];
-    Object.assign(window, { answerLate: () => waiting.splice(0).forEach((answer) => answer()) });
+    const late = { waiting: 0, answered: 0 };
+    Object.assign(window, {
+      late,
+      answerLate: () => waiting.splice(0).forEach((answer) => answer()),
+    });
     host.source = {
       load: (request) => own.load(request),
       async locate(request) {
@@ -394,18 +398,27 @@ test("a source that does not heed the signal cannot move a reveal that has ended
         const { signal } = new AbortController();
         const answer = await own.locate!({ ...request, signal });
         if (request.keys.includes("row-9000")) {
+          late.waiting++;
           await new Promise<void>((resolve) => waiting.push(resolve));
+          // After the list has had it, which waits for nothing else.
+          setTimeout(() => late.answered++);
         }
         return answer;
       },
     };
   });
+  type Late = { late: { waiting: number; answered: number }; answerLate(): void };
+  const late = () => page.evaluate(() => (window as unknown as Late).late);
   await start(page, "row-9000", { focus: true });
+  // The answer is there and held back: or the next reveal could end before there is
+  // anything to let through, and nothing late would ever come.
+  await expect.poll(async () => (await late()).waiting).toBe(1);
   expect(await reveal(page, "row-5000")).toBe("row-5000");
   await expect.poll(() => outcome(page, "row-9000")).toBeNull();
   const before = await place(page);
 
-  await page.evaluate(() => (window as unknown as { answerLate(): void }).answerLate());
+  await page.evaluate(() => (window as unknown as Late).answerLate());
+  await expect.poll(async () => (await late()).answered).toBe(1);
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );

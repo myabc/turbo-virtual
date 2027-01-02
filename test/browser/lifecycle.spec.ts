@@ -205,6 +205,11 @@ test("a src changed by a script does not read the offset of the markup that came
 }) => {
   const { admin, list, row } = await openList(page, { n: 100 });
   const { version } = await admin("reset", { n: 10 });
+  const answered: URL[] = [];
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (url.pathname === "/rows" && response.ok()) answered.push(url);
+  });
   await list.evaluate((host, version) => {
     // As a server would have rendered rows further down the list that was.
     host.setAttribute("offset", "80");
@@ -212,7 +217,17 @@ test("a src changed by a script does not read the offset of the markup that came
     host.setAttribute("version", version);
     host.setAttribute("src", `${host.getAttribute("src")}&other=1`);
   }, version);
+  // The list that was had row-1 in view as well: only the new one has ten rows, and has
+  // asked its own source for them.
+  await expect(list).toHaveJSProperty("count", 10);
+  await expect(list).toHaveJSProperty("version", version);
+  await expect
+    .poll(() =>
+      answered.map((url) => `${url.searchParams.get("other")} ${url.searchParams.get("offset")}`),
+    )
+    .toContain("1 0");
   await expect(row("row-1")).toBeVisible();
+  await expect(row("row-11")).toHaveCount(0);
   expect(consoleErrors).toEqual([]);
 });
 

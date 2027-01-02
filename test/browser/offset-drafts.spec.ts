@@ -177,19 +177,20 @@ test.describe("an edit that the list is told of", () => {
       await admin("hold");
       await startRefresh(list);
       await expect.poll(async () => (await admin("state")).held).toBe(1);
-      // Built already, the answer that waits has the row as it was.
-      await admin("bump", { id: "row-501" });
+      // Built already, the answer that waits has the row as it was: row-500 is the last
+      // of the page at 480, which is the one that the refresh reads.
+      await admin("bump", { id: "row-500" });
       await list.evaluate(
         (host: TurboVirtualListElement, key) => host.invalidate(key),
-        how === "a row" ? "row-501" : undefined,
+        how === "a row" ? "row-500" : undefined,
       );
       const seen = watch(page);
       await admin("release");
       await expect.poll(() => results(page)).toEqual(["committed"]);
       // Asked for again, as what came is from before the edit.
-      await expect(row("row-501").locator(".t")).toHaveText("cards row-501 rev 1");
-      expect(seen.pages).toContain(500);
-      await expect(row("row-502").locator(".t")).toHaveText("cards row-502 rev 0");
+      await expect(row("row-500").locator(".t")).toHaveText("cards row-500 rev 1");
+      expect(seen.pages).toContain(480);
+      await expect(row("row-499").locator(".t")).toHaveText("cards row-499 rev 0");
       expect(await events(page)).toEqual(["refreshed"]);
     });
   }

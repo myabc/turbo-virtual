@@ -83,6 +83,9 @@ test("a list within the browser's scroll height reaches its last row", async ({ 
 });
 
 test("a list past the browser's scroll height is recorded, not judged", async ({ page }) => {
+  // What a scroll or resize callback throws rejects nothing that is awaited here.
+  const errors: Error[] = [];
+  page.on("pageerror", (error) => errors.push(error));
   await openList(page, { n: 1000, pageSize: 20, rowHeight: 40_000 });
   const reached = await reach(page, 1000, 40_000);
   await record("rows-of-40000px", reached, page);
@@ -95,4 +98,5 @@ test("a list past the browser's scroll height is recorded, not judged", async ({
   expect(reached.actual).toBeLessThan(reached.requested);
   expect(reached.lastMounted).toBeGreaterThanOrEqual(0);
   expect(["pending", "null", "row-1000"]).toContain(reached.reveal);
+  expect(errors).toEqual([]);
 });
