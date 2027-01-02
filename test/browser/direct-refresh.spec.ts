@@ -1109,6 +1109,161 @@ test.describe("a reveal and a refresh() that is under way", () => {
   });
 });
 
+test.describe("an order whose rows are looked up as the host states an order again", () => {
+  /**
+   * States the version `b`, for which a pinned row with a draft has to be looked up, and
+   * has the host state `last` a number of microtasks after that lookup has its answer:
+   * before, while or after the order `b` goes on with it.
+   *
+   * @param isGone - Whether the lookup for `b` answers that the pinned row is not in it.
+   */
+  function stateAfterAnswer(
+    list: Fixture["list"],
+    { last, hops, isGone }: { last: string; hops: number; isGone: boolean },
+  ) {
+    return list.evaluate(
+      async (host: TurboVirtualListElement, { last, hops, isGone }) => {
+        const server = host.source!;
+        const frames = async (count: number) => {
+          for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+        };
+        const pinned = host.querySelectorAll<HTMLElement>("[data-turbo-virtual-list] > [id]")[1]!;
+        pinned.setAttribute("data-turbo-virtual-pin", "");
+        const draft = pinned.querySelector("input")!;
+        draft.value = "unsent";
+        const refreshed: string[] = [];
+        host.addEventListener("turbo-virtual:refreshed", (event) => {
+          refreshed.push((event as CustomEvent<{ version: string }>).detail.version);
+        });
+        // The version that the source answers with, as the server of the host would.
+        let version = host.version!;
+        const lookups: string[][] = [];
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        host.source = {
+          load: async (request) => ({ ...(await server.load(request)), version }),
+          async locate(request) {
+            const answer = await server.locate!(request);
+            lookups.push([...request.keys]);
+            if (lookups.length > 1) return { ...answer, version };
+            await held;
+            const positions = request.keys.map((key) => ({ key, missing: true as const }));
+            return { ...answer, version: "b", ...(isGone ? { positions } : {}) };
+          },
+        };
+        await frames(5);
+        version = "b";
+        host.setAttribute("version", "b");
+        while (lookups.length === 0) await frames(1);
+        release();
+        for (let hop = 0; hop < hops; hop++) await Promise.resolve();
+        // Whether `b` had gone on with its answer by then, and was taken over.
+        const wasTaken = host.version === "b";
+        version = last;
+        host.setAttribute("version", last);
+        await frames(10);
+        return {
+          wasTaken,
+          version: host.version,
+          stated: host.getAttribute("version"),
+          refreshed,
+          stale: host.stale,
+          isKept: pinned.isConnected && pinned.querySelector("input") === draft,
+          draft: draft.value,
+        };
+      },
+      { last, hops, isGone },
+    );
+  }
+
+  // As many as it takes from the answer of a source to the order that asked, and more.
+  for (let hops = 0; hops <= 8; hops++) {
+    test(`another order stated ${hops} microtasks after the answer is the one taken over from then on`, async ({
+      page,
+    }) => {
+      const { list } = await openList(page, cards);
+      const { wasTaken, ...result } = await stateAfterAnswer(list, {
+        last: "c",
+        hops,
+        isGone: true,
+      });
+      expect(result).toEqual({
+        version: "c",
+        stated: "c",
+        // Nothing of `b` once `c` is stated. Where `b` was taken over before, it has had
+        // the pinned row taken out, which its answer said was gone.
+        refreshed: wasTaken ? ["b", "c"] : ["c"],
+        stale: false,
+        isKept: !wasTaken,
+        draft: "unsent",
+      });
+    });
+
+    test(`the same order stated ${hops} microtasks after the answer is taken over once for it`, async ({
+      page,
+    }) => {
+      const { list } = await openList(page, cards);
+      const { wasTaken, ...result } = await stateAfterAnswer(list, {
+        last: "b",
+        hops,
+        isGone: false,
+      });
+      expect(result).toEqual({
+        version: "b",
+        stated: "b",
+        // Once for what was stated last, whether or not `b` was taken over before.
+        refreshed: wasTaken ? ["b", "b"] : ["b"],
+        stale: false,
+        isKept: true,
+        draft: "unsent",
+      });
+    });
+  }
+
+  test("an order that waits for a pinned row gives way to one stated as the source is replaced", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const pinned = host.querySelectorAll<HTMLElement>("[data-turbo-virtual-list] > [id]")[1]!;
+      pinned.setAttribute("data-turbo-virtual-pin", "");
+      const refreshed: string[] = [];
+      host.addEventListener("turbo-virtual:refreshed", (event) => {
+        refreshed.push((event as CustomEvent<{ version: string }>).detail.version);
+      });
+      let version = host.version!;
+      // A source that only loads pages: nobody can say where the pinned row is.
+      const loads = () => ({
+        load: async (request: Parameters<typeof server.load>[0]) => ({
+          ...(await server.load(request)),
+          version,
+        }),
+      });
+      host.source = loads();
+      await frames(5);
+      const before = host.version;
+      version = "b";
+      host.setAttribute("version", "b");
+      await frames(5);
+      const waits = host.version === before && host.getAttribute("version") === "b";
+      // All in one turn: another order, the row let go of, and another source.
+      version = "c";
+      host.setAttribute("version", "c");
+      pinned.removeAttribute("data-turbo-virtual-pin");
+      host.source = loads();
+      await frames(10);
+      return { waits, version: host.version, stated: host.getAttribute("version"), refreshed };
+    });
+    expect(result).toEqual({ waits: true, version: "c", stated: "c", refreshed: ["c"] });
+  });
+});
+
 test.describe("what showed the list to be out of date is asked again", () => {
   /**
    * Has the next page that the reader needs come under another version, once: the list is

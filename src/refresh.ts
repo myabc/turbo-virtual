@@ -128,6 +128,11 @@ interface Proposal extends HostProposal {
   hasFailed: boolean;
   /** Why it waits, when nothing is under way for it. */
   blocked: "deferred" | "failed" | null;
+  /**
+   * Whether it has stopped short because the host was stating an order again: what the
+   * host states then decides whether it goes on.
+   */
+  isSuspended: boolean;
   /** Ends what is under way for it. */
   abort: AbortController;
 }
@@ -418,9 +423,15 @@ export class Refresh {
     // is not taken back here.
     const isChanging = this.#isBatchOpen && !this.#ignoresBatch;
     const before = this.#before;
-    this.#end(this.#proposal);
+    const ended = this.#proposal;
+    const staged = this.#staged;
+    this.#end(ended);
     if (!isChanging) this.#options.reflect();
-    else if (!this.#direct) this.#before ??= before;
+    else if (!this.#direct) {
+      this.#before ??= before;
+      // The list element that has come with that change is not of the order that ends.
+      if (staged !== ended?.list) this.#staged ??= staged;
+    }
   }
 
   /** Ends the refresh without taking it over, and leaves the host as it is. */
@@ -476,7 +487,9 @@ export class Refresh {
         previous.hasFailed = false;
         previous.asked.clear();
       }
-      if (previous.blocked) void this.#advance(previous);
+      // So does one that stopped short while the host was stating this: it is still the
+      // order to change to.
+      if (previous.blocked || previous.isSuspended) void this.#advance(previous);
       return;
     }
     previous?.abort.abort();
@@ -499,6 +512,7 @@ export class Refresh {
       asked: new Set(),
       hasFailed: false,
       blocked: null,
+      isSuspended: false,
       abort: new AbortController(),
     };
     this.#proposal = proposal;
@@ -508,6 +522,18 @@ export class Refresh {
   /** Whether `proposal` is still the one to take over. */
   #isCurrent(proposal: Proposal): boolean {
     return this.#proposal === proposal && !this.#options.signal.aborted;
+  }
+
+  /**
+   * Whether `proposal` has to stop short: the host is stating an order again, which is
+   * acted on once the host is done. Until then the order before it takes nothing over,
+   * has the host state nothing, and ends nothing that has come with the change. When the
+   * host has stated the same order, {@link Refresh.propose} has it go on; any other ends it.
+   */
+  #yields(proposal: Proposal): boolean {
+    if (!this.#isBatchOpen || this.#ignoresBatch) return false;
+    proposal.isSuspended = true;
+    return true;
   }
 
   /** Whether `call` is still the refresh that counts. */
@@ -694,6 +720,7 @@ export class Refresh {
       asked: new Set(),
       hasFailed: false,
       blocked: null,
+      isSuspended: false,
       abort: new AbortController(),
     };
     this.#proposal = proposal;
@@ -725,9 +752,14 @@ export class Refresh {
    */
   async #advance(proposal: Proposal): Promise<void> {
     const { pages, reflect } = this.#options;
+    // As it is: whatever it waited for, it waits on.
+    if (this.#yields(proposal)) return;
+    proposal.isSuspended = false;
     proposal.blocked = null;
     this.#defer(false);
     while (this.#isCurrent(proposal)) {
+      // The host has begun to state an order since, while a row was looked up.
+      if (this.#yields(proposal)) return;
       const candidates = this.#candidates();
       const result = this.#preserve(proposal, candidates);
       if (result.status === "ready") {
@@ -772,6 +804,14 @@ export class Refresh {
         retries: 1,
       });
       if (!this.#isCurrent(proposal)) return;
+      if (answer.status === "inconsistent" && this.#yields(proposal)) {
+        // Not of the order that the host stated, and the host is stating one again: this
+        // one ends without a word, and what is stated now is taken for an order anew.
+        // The list is stale by the answer all the same.
+        this.#proposal = null;
+        proposal.abort.abort();
+        return;
+      }
       if (answer.status === "located") {
         for (const key of answer.missing) proposal.missing.add(key);
       } else if (answer.status === "failed") {
@@ -835,6 +875,8 @@ export class Refresh {
       () => {
         // Catching up has the application's listeners run, which can do anything.
         if (!this.#isCurrent(proposal)) return null;
+        // Such as have the host state an order again.
+        if (this.#yields(proposal)) return null;
         if (signatureOf(this.#candidates()) !== signatureOf(candidates)) {
           isSettled = false;
           return null;
