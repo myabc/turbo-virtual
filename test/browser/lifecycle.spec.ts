@@ -742,6 +742,196 @@ test("a morph to another src whose host cannot be read leaves the list as it is"
   await expect(rows.locator(".t").first()).toHaveText("of another list");
 });
 
+test("a list put in for one src is not taken for another that a script names after", async ({
+  page,
+}) => {
+  const { list } = await openList(page);
+  const urls = watchRequests(page);
+  await list.evaluate((host) => {
+    const old = host.querySelector("[data-turbo-virtual-list]")!;
+    // Markup for another list, as a server sends it, with rows that say so.
+    const fresh = old.cloneNode(false) as Element;
+    fresh.removeAttribute("data-turbo-virtual-rendered");
+    fresh.removeAttribute("style");
+    for (const row of old.querySelectorAll(":scope > [id]:not(.placeholder)")) {
+      const copy = row.cloneNode(true) as HTMLElement;
+      copy.removeAttribute("data-index");
+      copy.removeAttribute("style");
+      copy.querySelector(".t")!.textContent = "of another list";
+      fresh.append(copy);
+    }
+    const src = host.getAttribute("src")!;
+    old.replaceWith(fresh);
+    host.setAttribute("src", `${src}&other=1`);
+    // And then a third, which nothing came for.
+    host.setAttribute("src", `${src}&other=1&third=1`);
+  });
+  await expect(list).toHaveAttribute("src", /third=1/);
+  await expectOpenedAtStart(page);
+  await expectRealRows(page);
+  await expect(page.locator("#rows .t", { hasText: "of another list" })).toHaveCount(0);
+  expect(urls.some((url) => /third=1.*[?&]offset=0(&|$)/.test(url))).toBe(true);
+});
+
+test("a list that came for one offset is not taken where the host states another", async ({
+  page,
+}) => {
+  const { list } = await openList(page);
+  await nameList(page);
+  await list.evaluate(async (host) => {
+    const parent = host.parentElement!;
+    const next = host.cloneNode(true) as Element;
+    next.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+    const rows = next.querySelector("[data-turbo-virtual-list]")!;
+    for (const text of rows.querySelectorAll(".t")) text.textContent = "of another list";
+    window.Turbo.morphElements(host, next);
+    host.remove();
+    for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+    // Out of the page, a script states where other rows would be.
+    host.setAttribute("offset", "40");
+    parent.append(host);
+  });
+  await expectOpenedAtStart(page);
+  await expectRealRows(page);
+  await expect(page.locator("#rows .t", { hasText: "of another list" })).toHaveCount(0);
+});
+
+test("an element taken out as its list is marked brings no rows of that list to the next", async ({
+  page,
+}) => {
+  const { list } = await openList(page, { tags: ["list-rows", "div"] });
+  await nameList(page);
+  await page.evaluate(() => {
+    customElements.define(
+      "list-rows",
+      class extends HTMLElement {
+        static observedAttributes = ["data-turbo-virtual-rendered"];
+
+        attributeChangedCallback(_name: string, _old: string | null, value: string | null) {
+          if (!this.isConnected || value === null) return;
+          const host = this.closest("turbo-virtual-list")!;
+          if (!host.getAttribute("src")!.includes("other=1") || window.taken) return;
+          window.taken = host;
+          host.remove();
+        }
+      },
+    );
+  });
+  await morphToAnother(list);
+  await frames(page, 5);
+  expect(await page.evaluate(() => window.taken?.isConnected)).toBe(false);
+  await page.evaluate(() => {
+    const host = window.taken!;
+    host.setAttribute("src", `${host.getAttribute("src")}&third=1`);
+    document.body.append(host);
+  });
+  await expectOpenedAtStart(page);
+  await expectRealRows(page);
+  await expect(page.locator("#rows .t", { hasText: "of another list" })).toHaveCount(0);
+});
+
+test("a src put back as the list loses its mark starts with none of the rows that were shown", async ({
+  page,
+}) => {
+  const { list } = await openList(page, { tags: ["list-rows", "div"] });
+  // Far from where the list opens, so that what is mounted is no slice at its start.
+  await list.evaluate((host) => {
+    host.scrollTop = 30_000;
+  });
+  await expect.poll(async () => (await place(page))?.key).not.toBe("row-1");
+  await frames(page, 10);
+  await page.evaluate(() => {
+    customElements.define(
+      "list-rows",
+      class extends HTMLElement {
+        static observedAttributes = ["data-turbo-virtual-rendered"];
+
+        attributeChangedCallback(_name: string, _old: string | null, value: string | null) {
+          if (!this.isConnected || value !== null) return;
+          const host = this.closest("turbo-virtual-list")!;
+          const src = host.getAttribute("src")!;
+          if (src.includes("other=1")) host.setAttribute("src", src.replace("&other=1", ""));
+        }
+      },
+    );
+  });
+  await morphToAnother(list);
+  await expect(list).not.toHaveAttribute("src", /other=1/);
+  await frames(page, 10);
+  // The rows that were mounted are no slice at the offset of the host.
+  await expectRealRows(page);
+  await expect(page.locator("#rows .t", { hasText: "of another list" })).toHaveCount(0);
+});
+
+test("a start that has given way leaves the list of the one that took over", async ({ page }) => {
+  const { list } = await openList(page, { tags: ["list-rows", "div"] });
+  await page.evaluate(() => {
+    customElements.define(
+      "list-rows",
+      class extends HTMLElement {
+        static observedAttributes = ["data-turbo-virtual-rendered"];
+        static isMoved = false;
+
+        addEventListener(...args: Parameters<HTMLElement["addEventListener"]>) {
+          const signal = typeof args[2] === "object" ? args[2].signal : undefined;
+          if (signal) (window.runSignals ??= new Set()).add(signal);
+          super.addEventListener(...args);
+        }
+
+        attributeChangedCallback(_name: string, _old: string | null, value: string | null) {
+          if (!this.isConnected) return;
+          const type = this.constructor as unknown as { isMoved: boolean };
+          const host = this.closest("turbo-virtual-list")!;
+          const src = host.getAttribute("src")!;
+          // Marked for the list that a morph brought: a third is named.
+          if (value !== null && src.includes("other=1") && !src.includes("third=1")) {
+            host.setAttribute("src", `${src}&third=1`);
+          } else if (value === null && src.includes("third=1") && !type.isMoved) {
+            // And as that mark is taken off again, the element is moved.
+            type.isMoved = true;
+            const parent = host.parentElement!;
+            host.remove();
+            parent.append(host);
+          }
+        }
+      },
+    );
+  });
+  await morphToAnother(list);
+  await expect(list).toHaveAttribute("src", /third=1/);
+  await expectOpenedAtStart(page);
+  await frames(page, 10);
+  await expectRealRows(page);
+  await expect(page.locator("#rows .t", { hasText: "of another list" })).toHaveCount(0);
+  expect(await page.evaluate(() => window.runSignals?.size)).toBe(1);
+});
+
+test("a list for another src that waited out of the page is taken once its host can be read", async ({
+  page,
+}) => {
+  const { list } = await openList(page);
+  await nameList(page);
+  await list.evaluate(async (host) => {
+    const parent = host.parentElement!;
+    const next = host.cloneNode(true) as Element;
+    next.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+    next.setAttribute("count", "many");
+    const rows = next.querySelector("[data-turbo-virtual-list]")!;
+    rows.className = "of-another";
+    for (const text of rows.querySelectorAll(".t")) text.textContent = "of another list";
+    window.Turbo.morphElements(host, next);
+    host.remove();
+    for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+    parent.append(host);
+    for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+    host.setAttribute("count", "1000");
+  });
+  const rows = page.locator("#rows");
+  await expect(rows).toHaveClass("of-another");
+  await expect(rows.locator(".t").first()).toHaveText("of another list");
+  await expectOpenedAtStart(page);
+});
+
 test("a morph to another src leaves out what cannot be a row", async ({ page }) => {
   const { list } = await openList(page);
   const before = await place(page);
