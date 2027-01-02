@@ -27,7 +27,7 @@ function setup() {
   };
   const onRevealEnd = vi.fn();
   /** What the list says of a reveal that cannot come to anything. */
-  const hopes = { isHopeless: false };
+  const hopes = { isHopeless: false, isInDoubt: false };
   const scroller = {
     target: Object.assign(new EventTarget(), { performance }),
     offset: 0,
@@ -55,6 +55,7 @@ function setup() {
     isConfirmed: () => false,
     isUnavailable: () => false,
     isHopeless: () => hopes.isHopeless,
+    isInDoubt: () => hopes.isInDoubt,
     focusRow: vi.fn(),
     onRevealEnd,
     signal: stop.signal,
@@ -433,6 +434,29 @@ describe("a reveal of a row that the list has not seen", () => {
     await turn();
     expect(reader.isSeeking).toBe(true);
     expect(reader.awaitingKey).toBeNull();
+    reader.release();
+    expect(await revealed).toBeNull();
+  });
+
+  test("whose row is found as the list turns out of date waits, and asks again then", async () => {
+    const { reader, keys, hopes, rowWindow } = setup();
+    const { look, settle } = lookup();
+    keys.push("z");
+    const revealed = reader.reveal("z", {}, look);
+    // The answer is on its way to the reveal when something else shows the list stale.
+    settle[0]!("found");
+    hopes.isInDoubt = true;
+    await turn();
+    expect(reader.isSeeking).toBe(false);
+    expect(reader.awaitingKey).toBe("z");
+    expect(rowWindow.render).not.toHaveBeenCalled();
+    // Found to be up to date: the row is asked for once more.
+    hopes.isInDoubt = false;
+    reader.lookUpAgain();
+    expect(look).toHaveBeenCalledTimes(2);
+    settle[1]!("found");
+    await turn();
+    expect(reader.isSeeking).toBe(true);
     reader.release();
     expect(await revealed).toBeNull();
   });

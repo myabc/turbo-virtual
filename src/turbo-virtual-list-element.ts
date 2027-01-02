@@ -253,6 +253,8 @@ export class TurboVirtualListElement extends HTMLElement {
       if (!refresh.isUnderWay) return none();
       return position.reveal(key, options, async () => {
         await refresh.whenEnded();
+        // A refresh that leaves the list out of date has told nothing of where a row is.
+        if (pages.isStale) return "stale";
         return pages.order.indexOf(key) === undefined ? "missing" : "found";
       });
     }
@@ -720,6 +722,7 @@ export class TurboVirtualListElement extends HTMLElement {
       isLoading: () => this.#pages.loading,
       isConfirmed: (key) => this.#pages.isConfirmed(key),
       isUnavailable: (key) => this.#pages.unavailable(key),
+      isInDoubt: () => this.#pages.isStale,
       isHopeless: (key) =>
         // A refresh that is under way can put a stale list right as well, whoever began
         // it: a call of `refresh()`, or an order that a script states.

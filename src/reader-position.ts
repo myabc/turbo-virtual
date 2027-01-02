@@ -68,6 +68,8 @@ export interface ReaderPositionOptions {
   isUnavailable: (key: string) => boolean;
   /** Whether a reveal of a row has nothing left to wait for. */
   isHopeless: (key: string) => boolean;
+  /** Whether the list is out of date, so that where a row is said to be is in doubt. */
+  isInDoubt: () => boolean;
   /** Focuses a row, for a reveal that asks for it. */
   focusRow: (row: HTMLElement) => void;
   /** Called when a reveal has ended, however: its row needs its position kept no longer. */
@@ -314,6 +316,9 @@ export class ReaderPosition {
     if (this.#reveal !== reveal) return;
     // Asked of an order or a source that has gone: the one that is there now can tell.
     if (outcome === "obsolete") return this.#await(reveal, lookup);
+    // Shown to be out of date since the answer was given, by something else: nobody is
+    // moved to where the row was said to be.
+    if (outcome === "found" && this.#options.isInDoubt()) outcome = "stale";
     if (outcome === "found") this.resumeReveal();
     else if (outcome === "stale") {
       // The list is out of date: a refresh that is to come can tell where the row is, and
