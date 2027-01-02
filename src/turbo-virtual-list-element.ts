@@ -127,6 +127,11 @@ export class TurboVirtualListElement extends HTMLElement {
    * same list as it was: this element put back into the document. Never for a copy of it.
    */
   #left: LeftRows | null = null;
+  /**
+   * Counts the starts, and the times the element is taken out: a start that is under way
+   * tells by it whether it is still the one that counts, once application code has run.
+   */
+  #turn = 0;
 
   /**
    * Where pages come from: an {@link HttpPageSource} on `src`, unless set. One that is set
@@ -314,6 +319,7 @@ export class TurboVirtualListElement extends HTMLElement {
 
   disconnectedCallback(): void {
     this.#connected = false;
+    this.#turn++;
     document.removeEventListener("DOMContentLoaded", this.#startParsed);
     this.#stop("disconnected");
   }
@@ -442,13 +448,39 @@ export class TurboVirtualListElement extends HTMLElement {
       document.addEventListener("DOMContentLoaded", this.#startParsed, { once: true });
       return;
     }
-    if (this.#src !== null && this.getAttribute("src") !== this.#src) this.#dropOldList();
+    const turn = ++this.#turn;
+    const isOwner = () => this.#turn === turn;
+    // As often as whoever is called meanwhile names another list, or puts one in.
+    while (isOwner() && !this.#begin(isOwner)) {}
+  }
+
+  /**
+   * Makes the list ready and starts a run with it. The rows and the list element are of
+   * the application, which can answer what is done to them: by naming another list, by
+   * putting another list element in, or by taking the element out or putting it back.
+   * After each step that it can answer, this asks whether the start still counts.
+   *
+   * @param isOwner - Whether no other start has begun since, and the element was not
+   *   taken out: otherwise whatever came after has the say.
+   * @returns False when it is to begin again, for another `src` or list element.
+   */
+  #begin(isOwner: () => boolean): boolean {
+    const named = this.getAttribute("src");
+    /** How this start ends, when it is not to go on: see the return value. */
+    const overtaken = (): boolean | null => {
+      if (!isOwner()) return true;
+      return this.getAttribute("src") === named ? null : false;
+    };
+    if (this.#src !== null && named !== this.#src) {
+      const end = this.#dropOldList(overtaken);
+      if (end !== null) return end;
+    }
     const markup =
       this.#attempt(() => this.#readMarkup()) ??
       // What the host states cannot be a list: it is refused as any such order is, and
       // the list that this element has just left is taken up as it was.
       (this.#statesLeft() ? this.#attempt(() => this.#readMarkup()) : null);
-    if (!markup) return;
+    if (!markup) return true;
     const { list, scroller, renderer, pin, src, inline } = markup;
     // The same list put back: it is as it was when it was taken out, whatever the host
     // states by now. That is an order to change to, as any that a script states.
@@ -471,11 +503,27 @@ export class TurboVirtualListElement extends HTMLElement {
     // Before anything else reads the rows: a snapshot of the page has our traces.
     renderer.clear();
     renderer.mark();
+    // Whoever answered any of that can have named another list, or put another list
+    // element in: the rows that were read are then not what the run is to start with.
+    const end = overtaken() ?? (this.#findList() === list ? null : false);
+    if (end !== null) {
+      if (end) return true;
+      if (this.#findList() === list) {
+        renderer.clear();
+        renderer.unmark();
+        list.replaceChildren();
+        // A script that names a list brings no rows, and the host's offset is of these.
+        this.#startsWithoutSlice = true;
+      }
+      this.#unplaced = new Map();
+      this.#src = null;
+      return !isOwner();
+    }
     // Only now: with our traces in it, what is kept of a row would not be what the row is,
     // and the first render would update it. A row that was hidden would be hidden again.
     const kept = markup.isRendered ? readRows(list) : [];
 
-    this.#src = this.getAttribute("src");
+    this.#src = named;
     // What the list starts with stays for the run: a morph that brings other settings
     // would lay out anew a list that the reader is in.
     this.#anchorsEnd = this.getAttribute("anchor") === "end";
@@ -711,10 +759,11 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#warnOfInline();
     this.#window.start();
     // Its first render can have the application take the list out.
-    if (signal.aborted) return;
+    if (signal.aborted) return true;
     this.#pins.observe(signal);
     void this.#locateUnplaced();
     if (isChanged) this.#refreshStarting();
+    return true;
   }
 
   /**
@@ -924,10 +973,16 @@ export class TurboVirtualListElement extends HTMLElement {
 
   /**
    * Takes the rows of another `src` out, and puts in those that a morph brought for this
-   * one, with the attributes of their list.
+   * one, with the attributes of their list. Can be done over: a start that begins again
+   * does all of it anew, for the list that is named by then.
+   *
+   * @param overtaken - How the start ends, when it is not to go on, asked after each step
+   *   that the application can answer.
+   * @returns What `overtaken` said, or null when the old list is gone.
    */
-  #dropOldList(): void {
+  #dropOldList(overtaken: () => boolean | null): boolean | null {
     const refresh = this.#refresh;
+    const list = this.#list;
     // Whoever was told that the old list has ended can have set yet another `src` since:
     // nothing that a morph brought is of that one.
     if (this.getAttribute("src") !== this.#broughtFor) refresh.forget();
@@ -935,22 +990,31 @@ export class TurboVirtualListElement extends HTMLElement {
     else if (this.#brought) refresh.receive(this.#brought);
     // A reader who has not come to the list yet, or has just begun it, is not moved.
     this.#returnsToStart ||= !this.#wasAtEdge;
-    // First: what came can be a copy of a rendered list, and have its marks.
-    if (refresh.staged) {
-      this.#renderer.adoptAttributes(refresh.staged);
-      // A list element of the application's own can answer a change of its attributes,
-      // and set yet another `src`: the rows that came are not of that one either.
-      if (this.getAttribute("src") !== this.#broughtFor) refresh.forget();
-    }
     const { staged } = refresh;
-    this.#renderer.clear();
-    // What comes in is a slice at the offset that the host has now.
-    this.#renderer.unmark();
-    // Without what holds no element, which `Refresh.apply` leaves out as well.
-    this.#list.replaceChildren(...refresh.rows.flatMap((html) => parseRow(html) ?? []));
+    const steps = [
+      // First: what came can be a copy of a rendered list, and have its marks.
+      () => staged && this.#renderer.adoptAttributes(staged),
+      () => this.#renderer.clear(),
+      // What comes in is a slice at the offset that the host has now.
+      () => this.#renderer.unmark(),
+      // Without what holds no element, which `Refresh.apply` leaves out as well.
+      () => list.replaceChildren(...refresh.rows.flatMap((html) => parseRow(html) ?? [])),
+    ];
+    for (const step of steps) {
+      // A list element of the application's own can answer each of these. Where it has
+      // put another in its place, that one is read as it is: with the rows it came with.
+      if (this.#findList() !== list) {
+        this.#src = null;
+        return null;
+      }
+      step();
+      const end = overtaken();
+      if (end !== null) return end;
+    }
     // A script that sets `src` brings no rows, and the host's offset is of rows long gone.
-    this.#startsWithoutSlice = staged === null;
+    this.#startsWithoutSlice = staged === null && this.#findList() === list;
     this.#src = null;
+    return null;
   }
 
   /**
