@@ -864,6 +864,91 @@ for (const { name, reads, later } of [
   });
 }
 
+test("a refresh whose first page cannot be of the list as it is held takes nothing over", async ({
+  page,
+}) => {
+  const fixture = await openList(page, { kind: "thread", n: 40, pageSize: 20 });
+  const { list } = fixture;
+  const before = await committed(list);
+  const pinned = await list.evaluate((host) => {
+    const rows = host.querySelectorAll("[data-turbo-virtual-list] > [id]");
+    const last = rows[rows.length - 1]!;
+    last.setAttribute("data-turbo-virtual-pin", "");
+    return last.id;
+  });
+  const draft = fixture.row(pinned).locator("input");
+  await draft.fill("unsent");
+  const field = await draft.elementHandle();
+  await watchEvents(page);
+  const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const server = host.source!;
+    const held = host.version!;
+    let reads = 0;
+    let isRefreshing = false;
+    host.source = {
+      async load(request) {
+        if (!isRefreshing) return server.load(request);
+        // The page at the end has half the rows under the version that is held, so the
+        // end is sought anew; the page there has none, under another version.
+        if (++reads === 1) return { count: 20, version: held, offset: request.offset, rows: [] };
+        return { count: 0, version: "another", offset: request.offset, rows: [] };
+      },
+      // Whatever is asked: gone, by the version that is stated last.
+      locate: ({ keys }) =>
+        Promise.resolve({
+          count: 0,
+          version: "another",
+          positions: keys.map((key) => ({ key, missing: true as const })),
+        }),
+    };
+    for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+    const wasStale = host.stale;
+    isRefreshing = true;
+    const { status } = await host.refresh();
+    return { wasStale, status, stale: host.stale, reads };
+  });
+  // It ends with the page that does not fit: nothing that comes after can make up for it.
+  expect(result).toEqual({ wasStale: false, status: "failed", stale: true, reads: 1 });
+  expect(await eventNames(page)).toEqual(["stale"]);
+  expect(await committed(list)).toEqual(before);
+  await expect(fixture.row(pinned)).toHaveCount(1);
+  expect(await draft.evaluate((input, field) => input === field, field)).toBe(true);
+  await expect(draft).toHaveValue("unsent");
+});
+
+test("a refresh whose page has a row twice under the version that is held leaves the list stale", async ({
+  page,
+}) => {
+  const fixture = await openList(page, { kind: "thread", n: 40, pageSize: 20 });
+  const { list } = fixture;
+  const before = await committed(list);
+  await watchEvents(page);
+  const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const server = host.source!;
+    let isRefreshing = false;
+    host.source = {
+      async load(request) {
+        const answer = await server.load(request);
+        if (!isRefreshing) return answer;
+        // As many rows as its count calls for, the first of them in the place of the second.
+        return {
+          ...answer,
+          rows: answer.rows.map((row, at) => (at === 1 ? answer.rows[0]! : row)),
+        };
+      },
+    };
+    for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+    const wasStale = host.stale;
+    isRefreshing = true;
+    const { status } = await host.refresh();
+    return { wasStale, status, stale: host.stale };
+  });
+  expect(result).toEqual({ wasStale: false, status: "failed", stale: true });
+  // As for such a page that is scrolled to: the list is stale, and no page has failed.
+  expect(await eventNames(page)).toEqual(["stale"]);
+  expect(await committed(list)).toEqual(before);
+});
+
 test.describe("what showed the list to be out of date is asked again", () => {
   /**
    * Has the next page that the reader needs come under another version, once: the list is

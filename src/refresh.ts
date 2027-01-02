@@ -627,6 +627,16 @@ export class Refresh {
       // The end has moved: its last page is where a reader who follows it is.
       const last = pages.pageOf(Math.max(0, page.count - 1));
       if (!followed || !followsEnd() || last === offset || reads > 2) break;
+      // Not past a page that cannot be of the list as it is held, under the version that
+      // is held: whatever comes after it, this call has been told what cannot be.
+      if (page.version === pages.version && !this.#stage(page)) {
+        if (!this.#isLive(call)) return;
+        this.#drop();
+        this.#finish(call, "failed");
+        if (!signal.aborted) window.render();
+        return;
+      }
+      if (!this.#isLive(call)) return;
       passed.push(page);
       pages.release(offset);
       offset = last;
@@ -644,9 +654,7 @@ export class Refresh {
           .some(({ version, count }) => version === one.version && count !== one.count),
       );
       if (differs) pages.dispute("rows", "direct", page.offset);
-      order = differs
-        ? null
-        : pages.stage(page.count, page.version, page.rows, page.offset, "direct");
+      order = differs ? null : this.#stage(page);
       // Of the same list as the page at the end: a row that they hold is not gone.
       for (const earlier of passed) {
         if (earlier.version !== page.version) continue;
@@ -684,6 +692,25 @@ export class Refresh {
     };
     this.#proposal = proposal;
     void this.#advance(proposal);
+  }
+
+  /**
+   * Holds a page that `refresh()` has read against the list as it is held, and answers
+   * the order to gather its positions in. Null when it cannot be under the version that
+   * it names: the list is then stale. So too for a key that the page has twice under the
+   * version that is held, which a page that is scrolled to is refused for as well.
+   *
+   * @throws TypeError when a page of another version is not well formed in itself.
+   */
+  #stage(page: Page): SparseOrder | null {
+    const { pages } = this.#options;
+    try {
+      return pages.stage(page.count, page.version, page.rows, page.offset, "direct");
+    } catch (error) {
+      if (error instanceof OrderConflict || page.version !== pages.version) throw error;
+      pages.dispute("rows", "direct", page.offset);
+      return null;
+    }
   }
 
   /**
