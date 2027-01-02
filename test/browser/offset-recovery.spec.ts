@@ -137,6 +137,30 @@ test.describe("a lookup for a refresh that fails", () => {
     await fixture.expectKeysMatchServer();
   });
 
+  test("twice, and another source is set: that one is asked, and the order taken over", async ({
+    page,
+  }) => {
+    const fixture = await open(page, { draft: true });
+    const { admin, list, refresh, input, next, asked } = fixture;
+    await admin("faillookups", { count: 2 });
+    await refresh();
+    await expect.poll(() => events(page)).toEqual(["locate-error"]);
+    await list.evaluate((host: TurboVirtualListElement) => {
+      const http = host.source!;
+      host.source = { load: (r) => http.load(r), locate: (r) => http.locate!(r) };
+    });
+    await expect
+      .poll(() => committed(list))
+      .toEqual({
+        count: next.count,
+        version: next.version,
+        attributes: [String(next.count), next.version],
+      });
+    expect((await lookups(fixture)) - asked).toBe(3);
+    await expect(input).toHaveValue("unsent");
+    await expect(input).toBeFocused();
+  });
+
   test("twice, for a call of refresh(): it has failed, and retry() changes the list and not that", async ({
     page,
   }) => {
@@ -245,5 +269,117 @@ test.describe("a reveal on a list that refreshes itself", () => {
     expect(await committed(list)).toEqual(before);
     await expect(row("row-9000").locator("input")).toHaveValue("unsent");
     expect(await events(page)).toEqual(["stale", "locate-error"]);
+  });
+});
+
+test.describe("a reveal while no page comes for the list as it is", () => {
+  const reveal = (list: Fixture["list"], key: string) =>
+    list.evaluate(async (host: TurboVirtualListElement, key) => {
+      const started = performance.now();
+      const row = await host.reveal(key);
+      return { id: row?.id ?? null, ms: performance.now() - started };
+    }, key);
+
+  test("a refresh that cannot find a draft's row ends the reveal that waited, and new ones", async ({
+    page,
+  }) => {
+    const fixture = await open(page, { draft: true });
+    const { list, refresh, next } = fixture;
+    const isLookup = (url: URL) => url.pathname === "/rows" && url.searchParams.has("locate");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let asked = 0;
+    await page.route(isLookup, async (route) => {
+      asked++;
+      await gate;
+      await route.fulfill({ status: 500 });
+    });
+    await refresh();
+    await expect.poll(() => asked).toBe(1);
+    // Waits for the order that is on its way to tell where the row is.
+    await list.evaluate((host: TurboVirtualListElement) => {
+      window.recoveryResults = [];
+      void (async () => {
+        const row = await host.reveal("row-7000");
+        window.recoveryEvents.push(`revealed ${row?.id ?? null}`);
+      })();
+    });
+    await frames(page);
+    expect(await events(page)).toEqual([]);
+    release();
+    await expect.poll(() => events(page)).toContain("revealed null");
+    await expect.poll(() => events(page)).toContain("locate-error");
+    await expectPlace(page, "row-300", 15);
+
+    // Nobody knows where it is, and nobody is asked: null at once, with nobody moved.
+    const unseen = await reveal(list, "row-7500");
+    expect(unseen.id).toBeNull();
+    expect(unseen.ms).toBeLessThan(500);
+    expect(asked).toBe(2);
+    await expectPlace(page, "row-300", 15);
+    // A row whose content is held is there to be shown.
+    expect((await reveal(list, "row-302")).id).toBe("row-302");
+
+    await page.unrouteAll();
+    const before = await events(page);
+    await list.evaluate((host: TurboVirtualListElement) => host.retry());
+    await expect.poll(() => committed(list)).toMatchObject({ version: next.version });
+    await frames(page);
+    // The reveals that were answered stay answered.
+    expect(await events(page)).toEqual([...before, "refreshed"]);
+    await expectPlace(page, "row-302", 0);
+  });
+
+  test("a list that is known to be stale answers null without moving the reader or asking", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { list } = fixture;
+    await goTo(page, "row-300", 15);
+    await watchEvents(page);
+    const asked = await lookups(fixture);
+    // The same version with another count cannot be.
+    await list.evaluate((host: TurboVirtualListElement) =>
+      host.setAttribute("count", String(host.count + 1)),
+    );
+    await expect.poll(() => events(page)).toEqual(["stale"]);
+    const top = await list.evaluate((host) => host.scrollTop);
+    const known = await reveal(list, "row-319");
+    expect(known.id).toBeNull();
+    const unseen = await reveal(list, "row-7000");
+    expect(unseen.id).toBeNull();
+    expect(unseen.ms).toBeLessThan(500);
+    await frames(page);
+    expect(await list.evaluate((host) => host.scrollTop)).toBe(top);
+    expect(await lookups(fixture)).toBe(asked);
+  });
+
+  test("a list without rows answers null without asking", async ({ page }) => {
+    const fixture = await openList(page, { ...cards, n: 0 });
+    const asked = await lookups(fixture);
+    const answer = await reveal(fixture.list, "row-1");
+    expect(answer.id).toBeNull();
+    expect(await lookups(fixture)).toBe(asked);
+  });
+
+  test("without lookup, a row that a refresh under way brings is revealed", async ({ page }) => {
+    const fixture = await openList(page, { ...cards, locate: false });
+    const { admin, list } = fixture;
+    await watchEvents(page);
+    await admin("prepend");
+    const key = (await admin("state")).keys[0]!;
+    await admin("hold");
+    await startRefresh(list);
+    await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
+    const revealed = list.evaluate(
+      async (host: TurboVirtualListElement, key) => (await host.reveal(key))?.id ?? null,
+      key,
+    );
+    await frames(page);
+    await admin("release");
+    expect(await revealed).toBe(key);
+    expect(await results(page)).toEqual(["committed"]);
   });
 });

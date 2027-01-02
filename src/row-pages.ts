@@ -4,11 +4,14 @@ import { PageLoader, type Page, type PageRow, type PageSource } from "./page-loa
 import { RowCache } from "./row-cache.ts";
 import { OrderConflict, type RowLocation, type RowOrder, SparseOrder } from "./row-order.ts";
 
-/** Stands in for the offset of a page, where it is a lookup that did not fit the order. */
-const LOOKUP = -1;
-
-/** Stands in for the offset of a page, where it is the host's markup that did not fit. */
-const HOST = -2;
+/**
+ * What showed the list to be out of date: the page at an offset, a lookup of keys, or what
+ * the host stated. Kept for as long as the list is stale, wherever the reader goes.
+ */
+type Dispute =
+  | { kind: "page"; offset: number }
+  | { kind: "lookup"; keys: readonly string[] }
+  | { kind: "host" };
 
 /** Pages kept beyond the rows that are mounted. */
 const SPARE_PAGES = 10;
@@ -56,10 +59,12 @@ export class RowPages {
   #isStale = false;
   /** Whether `onStale` has been called for that. */
   #isReported = false;
-  /** Whether a refresh, or another source, has come since the order was last found stale. */
-  #isRefreshed = false;
-  /** Pages reported not to fit this order, by offset, with the version they had. */
-  readonly #reported = new Map<number, string>();
+  /** What showed the list to be stale, to be asked again before it counts as up to date. */
+  #dispute: Dispute | null = null;
+  /** Ends the asking again that is under way; null when none is. */
+  #check: AbortController | null = null;
+  /** Whether asking again has failed, and `retry()` is to have it asked once more. */
+  #isCheckOwed = false;
   /** Offsets whose page did not fit; asking for it again would loop. */
   readonly #refused = new Set<number>();
   /** Aborts the lookups of the source that is asked now. */
@@ -170,7 +175,7 @@ export class RowPages {
       } catch (error) {
         if (isObsolete()) return { status: "obsolete" };
         const reason = inconsistencyOf(error);
-        if (reason) return this.#contradicted(reason, "lookup");
+        if (reason) return this.#contradicted(reason, asked);
         // An answer that is not well formed is no better the next time.
         if (tries > 0 && !isAnswered) continue;
         this.#options.onLocateError?.(asked, error);
@@ -178,14 +183,17 @@ export class RowPages {
       }
     }
 
-    if (answer.version !== version) return this.#contradicted("version", answer.version);
-    if (answer.count !== order.size) return this.#contradicted("rows", answer.version);
+    if (answer.version !== version) return this.#contradicted("version", asked);
+    if (answer.count !== order.size) return this.#contradicted("rows", asked);
     const hits = answer.positions.filter((position) => position.missing === undefined);
     try {
+      // The whole answer first: a row that is known and said to be missing contradicts
+      // the order as much as one that is said to be elsewhere.
+      order.check(answer.positions);
       order.learn(hits);
     } catch {
-      // A row where another is known to be, or a known row somewhere else.
-      return this.#contradicted("rows", answer.version);
+      // A row where another is known to be, a known row somewhere else, or one gone.
+      return this.#contradicted("rows", asked);
     }
     const missing = answer.positions.flatMap((position) =>
       position.missing ? [position.key] : [],
@@ -203,9 +211,12 @@ export class RowPages {
     return this.#isStale;
   }
 
-  /** Whether the list is stale, and no page is on its way that can still show otherwise. */
+  /**
+   * Whether the list is stale, and what showed it is not being asked again: nothing is on
+   * its way that can still show otherwise.
+   */
   get isRefuted(): boolean {
-    return this.#isStale && !(this.#isRefreshed && this.loading);
+    return this.#isStale && this.#check === null;
   }
 
   /**
@@ -237,6 +248,11 @@ export class RowPages {
     // In this order: to ask whether a row is unavailable counts as use of its HTML, and
     // so decides which rows are kept.
     return !isBeingRefreshed && (this.isRefuted || this.unavailable(key));
+  }
+
+  /** Whether HTML of a row is held, fresh or stale. */
+  holds(key: string): boolean {
+    return this.#isHeld(key);
   }
 
   /** The HTML of a row, fresh or stale. */
@@ -296,17 +312,18 @@ export class RowPages {
       this.#lookups = new AbortController();
       this.#order = order;
       this.#version = version;
-      this.#isStale = false;
-      this.#isReported = false;
-      this.#reported.clear();
+      // Another order: whatever was in dispute was of the one that is gone.
+      this.#settleDispute();
     }
-    this.#isRefreshed = true;
     this.resume();
     this.#cache.markAllStale();
     // The response can be from before the change that made the list stale, and its rows fit
     // the order then too. So they are requested as well, as only a later page can tell.
     if (!this.#isStale) for (const { key, html } of rows) this.#cache.set(key, html);
     else for (const { key, html } of rows) this.#cache.set(key, html, true);
+    // The same order again, which the host or a page has stated anew: what was in dispute
+    // is asked once more, and only that can show the list to be up to date.
+    if (this.#isStale) this.#recheck();
     return detached;
   }
 
@@ -319,7 +336,7 @@ export class RowPages {
     const reason = this.#mismatch(page);
     if (reason) {
       this.#refused.add(page.offset);
-      this.#reportStale(reason, page.offset, page.version);
+      this.#reportStale(reason, { kind: "page", offset: page.offset });
       return;
     }
     this.#order.learn(positionsOf(page));
@@ -328,7 +345,6 @@ export class RowPages {
       if (!excluded?.has(key)) this.#cache.set(key, html);
     }
     this.prune();
-    this.#noteFit(page.offset);
   }
 
   /** States the rows mounted now, and requests the pages of those that are not fresh. */
@@ -394,8 +410,7 @@ export class RowPages {
    * its positions in: the one that is held when the version is the same, which `rows` are
    * not yet learned into, or else a new one that knows `rows`. Null when the proposal
    * cannot be: the same version with another count, or with rows elsewhere than they are
-   * known to be. The list is then stale, and the next refresh that brings the like is
-   * taken for a new order.
+   * known to be. The list is then stale, and stays so however often the like is brought.
    *
    * @param offset - Index of the first of `rows`.
    * @throws TypeError when the rows are not well formed among themselves.
@@ -418,10 +433,9 @@ export class RowPages {
       this.#order.check(positions);
     } catch (error) {
       if (!(error instanceof OrderConflict)) throw error;
-      // A list that is known to be out of date is put right by what a refresh brings, also
-      // under the same version: what is held of it is what was wrong.
-      if (this.#isStale) return proposed();
-      this.#reportStale("rows", HOST, version);
+      // Also for a list that is known to be out of date: the same thing said twice is no
+      // more of a new order than it was the first time. Only another version is.
+      this.#reportStale("rows", { kind: "host" });
       return null;
     }
     return this.#order;
@@ -454,8 +468,8 @@ export class RowPages {
    * Takes what a refresh has brought for evidence that the list is out of date: it cannot
    * be under the version that it names, by what is held of that.
    */
-  dispute(reason: StaleDetail["reason"], version: string): void {
-    this.#reportStale(reason, HOST, version);
+  dispute(reason: StaleDetail["reason"]): void {
+    this.#reportStale(reason, { kind: "host" });
   }
 
   /** Settles once the source is asked for the list as it is: at once, unless paused. */
@@ -511,8 +525,8 @@ export class RowPages {
   }
 
   /** Takes a lookup for evidence that the list is out of date. */
-  #contradicted(reason: StaleDetail["reason"], version: string): LookupResult {
-    this.#reportStale(reason, LOOKUP, version);
+  #contradicted(reason: StaleDetail["reason"], keys: readonly string[]): LookupResult {
+    this.#reportStale(reason, { kind: "lookup", keys });
     return { status: "inconsistent", reason };
   }
 
@@ -521,14 +535,19 @@ export class RowPages {
    * the order fits. The order itself stays, as the source is one of the same list.
    */
   sourceChanged(): void {
-    this.#isRefreshed = true;
     this.#retireLookups();
     this.#markStale();
+    // What was in dispute is for the new source to answer.
+    if (this.#isStale) this.#recheck();
   }
 
-  /** Requests failed pages again when they are wanted. */
+  /**
+   * Requests failed pages again when they are wanted. What showed the list to be stale is
+   * asked again as well, when asking has failed before.
+   */
   retry(): void {
     this.#loader.retry();
+    if (this.#isStale && this.#isCheckOwed) this.#recheck();
   }
 
   /**
@@ -553,30 +572,114 @@ export class RowPages {
   reset(): void {
     this.#forgetRequests();
     this.#retireLookups();
+    this.#check?.abort();
+    this.#check = null;
   }
 
   #isHeld(key: string): boolean {
     return this.#cache.get(key) !== undefined;
   }
 
-  #reportStale(reason: StaleDetail["reason"], offset: number, version: string): void {
+  #reportStale(reason: StaleDetail["reason"], dispute: Dispute): void {
+    // The first of an episode is what is asked again: what follows can be its consequence.
+    if (!this.#isStale) this.#dispute = dispute;
     this.#isStale = true;
     if (this.#isReported) return;
-    // A page that never fits would ask for refreshes without end, beside one that does.
-    if (this.#reported.get(offset) === version) return;
     this.#isReported = true;
-    this.#isRefreshed = false;
-    this.#reported.set(offset, version);
     this.#options.onStale(reason);
   }
 
-  /** Takes a page that fits for a sign that the list is up to date, if it can be one. */
-  #noteFit(offset: number): void {
-    // Without a refresh in between, it can be an answer from before the change.
-    if (!this.#isRefreshed) return;
+  /** The list is up to date as far as anyone knows: nothing is in dispute. */
+  #settleDispute(): void {
+    this.#check?.abort();
+    this.#check = null;
+    this.#isCheckOwed = false;
+    this.#dispute = null;
     this.#isStale = false;
     this.#isReported = false;
-    this.#reported.delete(offset);
+  }
+
+  /**
+   * Asks again for what showed the list to be stale, once: the page, or the whole lookup.
+   * Only an answer that fits the order shows the list to be up to date. One that
+   * contradicts it again leaves the list stale, for another refresh; one that fails can
+   * be asked for with `retry()`. No other page can stand in for it.
+   */
+  #recheck(): void {
+    this.#check?.abort();
+    this.#isCheckOwed = false;
+    const dispute = this.#dispute;
+    // What the host stated is put right by the host stating what fits, which it has.
+    if (!dispute || dispute.kind === "host") {
+      this.#settleDispute();
+      return;
+    }
+    const check = (this.#check = new AbortController());
+    const options = this.#options;
+    const { source } = options;
+    const order = this.#order;
+    const isCurrent = () => this.#check === check && !check.signal.aborted;
+    const end = (isOwed: boolean) => {
+      this.#check = null;
+      this.#isCheckOwed = isOwed;
+    };
+    const askPage = async (offset: number) => {
+      let page: Page;
+      try {
+        page = await source.load({ offset, limit: this.#pageSize, signal: check.signal });
+      } catch (error) {
+        if (!isCurrent()) return;
+        end(true);
+        options.onError(offset, error);
+        return;
+      }
+      if (!isCurrent()) return;
+      if (this.#mismatch(page)) {
+        end(false);
+        return;
+      }
+      order.learn(positionsOf(page));
+      for (const { key, html } of page.rows) this.#cache.set(key, html);
+      this.#refused.delete(offset);
+      this.#settleDispute();
+    };
+    const askLookup = async (keys: readonly string[]) => {
+      const locate = source.locate?.bind(source);
+      if (!locate) {
+        // Nobody to ask for now.
+        end(true);
+        return;
+      }
+      let answer: unknown;
+      try {
+        answer = await locate({ keys, signal: check.signal });
+        if (!isCurrent()) return;
+        validateLocations(answer, keys);
+      } catch (error) {
+        if (!isCurrent()) return;
+        if (inconsistencyOf(error)) {
+          end(false);
+          return;
+        }
+        end(true);
+        options.onLocateError?.(keys, error);
+        return;
+      }
+      try {
+        if (answer.version !== this.#version || answer.count !== order.size) throw new RangeError();
+        order.check(answer.positions);
+      } catch {
+        end(false);
+        return;
+      }
+      order.learn(answer.positions.filter((position) => position.missing === undefined));
+      this.#settleDispute();
+    };
+    void (async () => {
+      await (dispute.kind === "page" ? askPage(dispute.offset) : askLookup(dispute.keys));
+      // Whoever waits to hear whether the list is up to date is told either way.
+      if (order === this.#order && this.#check === null) options.onChange();
+    })();
   }
 
   /**

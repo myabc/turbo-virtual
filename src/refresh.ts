@@ -145,6 +145,8 @@ export class Refresh {
   /** Rows invalidated since the refresh that is under way began; `all` for every row. */
   #invalidated: Set<string> | "all" = new Set();
   #isDeferred = false;
+  /** Called once the refresh that is under way has ended, or waits for who knows how long. */
+  #waiters: Array<() => void> = [];
 
   constructor(options: RefreshOptions) {
     this.#options = options;
@@ -186,6 +188,43 @@ export class Refresh {
   get isUnderWay(): boolean {
     if (this.#proposal) return this.#proposal.blocked === null;
     return this.#before !== null || this.#direct !== null;
+  }
+
+  /**
+   * Whether an order waits to take over, and nothing is being done for it: until a row is
+   * let go of, or until `retry()`. No page comes for the list as it is meanwhile.
+   */
+  get isBlocked(): boolean {
+    return this.#proposal !== null && this.#proposal.blocked !== null;
+  }
+
+  /**
+   * Settles once the refresh that is under way has been taken over, has ended otherwise,
+   * or waits with nothing being done for it. At once when none is under way.
+   */
+  whenEnded(): Promise<void> {
+    if (!this.isUnderWay) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.#waiters.push(resolve);
+    });
+  }
+
+  /** Tells those who wait for the refresh that there is nothing more to wait for. */
+  #wake(): void {
+    const waiters = this.#waiters;
+    this.#waiters = [];
+    for (const wake of waiters) wake();
+  }
+
+  /**
+   * Ends what waits on an order that does not come for now: a reveal whose row nobody
+   * knows, or whose content no page will bring meanwhile. `retry()` does not bring it back.
+   */
+  #block(): void {
+    const { position } = this.#options;
+    if (position.awaitingKey !== null) position.release();
+    else position.settleHopeless();
+    this.#wake();
   }
 
   /** Whether the host has begun to change, and nothing has come of it yet. */
@@ -291,6 +330,8 @@ export class Refresh {
     const proposal = this.#proposal;
     if (!proposal) return;
     proposal.hasFailed = false;
+    // What the source that is gone was asked, this one has yet to be.
+    proposal.asked.clear();
     if (proposal.blocked) void this.#advance(proposal);
   }
 
@@ -361,13 +402,16 @@ export class Refresh {
     if (repeats) {
       // The same order again: what was learned of it counts on, if the new rows fit it.
       try {
+        // A row that a lookup has shown to be gone from this order cannot come with it.
+        if (host.rows.some(({ key }) => previous.missing.has(key))) throw new RangeError();
         previous.order.learn(host.rows.map(({ key }, at) => ({ key, index: host.offset! + at })));
       } catch {
-        pages.dispute("rows", host.version);
+        pages.dispute("rows");
         this.reject();
         return;
       }
-      Object.assign(previous, host);
+      // A script that states the same again brings no rows, and takes none away.
+      if (host.offset !== null) Object.assign(previous, host);
       // Whatever is under way for it goes on; one that waits may have what it lacked, and
       // one whose lookup failed asks again, as it is a refresh anew.
       if (previous.blocked === "failed") {
@@ -436,6 +480,7 @@ export class Refresh {
     proposal?.abort.abort();
     const wasPaused = pages.isPaused;
     if (wasPaused) pages.resume();
+    this.#wake();
     return wasPaused;
   }
 
@@ -566,6 +611,7 @@ export class Refresh {
           this.#defer(true);
           // Whoever waits for this refresh may wait for ever.
           this.#options.staleList.abandoned();
+          this.#block();
           return;
         }
         // What could not be found out leaves the list as it is, and the host says so. The
@@ -578,6 +624,7 @@ export class Refresh {
         reflect();
         // Whoever waits for this refresh has nothing to wait for.
         this.#options.staleList.abandoned();
+        if (this.#isCurrent(proposal)) this.#block();
         return;
       }
       for (const key of result.keys) proposal.asked.add(key);
@@ -662,7 +709,7 @@ export class Refresh {
             proposal.order.learn(rows.map(({ key }, at) => ({ key, index: (offset ?? 0) + at })));
           } catch {
             // A page has shown otherwise since the rows were checked.
-            pages.dispute("rows", version);
+            pages.dispute("rows");
             this.reject();
             return null;
           }
@@ -720,6 +767,7 @@ export class Refresh {
       },
     );
     if (isCommitted) {
+      this.#wake();
       // The rows in view are asked for again, whether or not anything has moved.
       if (!signal.aborted) window.render();
       // The host states what the list has from now on: what a call of `refresh()` brought,

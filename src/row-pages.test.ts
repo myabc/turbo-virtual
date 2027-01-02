@@ -283,19 +283,99 @@ describe("RowPages evidence", () => {
     expect(pages.get("row-441")).toBeDefined();
   });
 
-  test("a page that fits after a refresh shows the list to be up to date", async () => {
-    const { pages, arrive, onStale } = setup();
+  test("only the page that was in dispute shows the list to be up to date, asked anew", async () => {
+    const { pages, arrive, answers, offsets, onStale, onChange } = setup();
     await arrive(440, page(440, { version: "v8" }));
     expect(pages.isStale).toBe(true);
     await arrive(460, page(460));
-    // From before a refresh it can be an answer from before the change.
+    // No other page can tell, before a refresh or after it.
     expect(pages.isStale).toBe(true);
 
+    const before = offsets().length;
+    answers.push(page(440));
     pages.commitOrder(pages.stage(COUNT, "v7", [], 0)!, "v7", []);
+    // Asked for at once, wherever the reader is.
+    expect(offsets().slice(before)).toEqual([440]);
+    expect(pages.isRefuted).toBe(false);
     await arrive(460, page(460));
     expect(pages.isStale).toBe(false);
+    expect(pages.isConfirmed("row-441")).toBe(true);
+    expect(onChange).toHaveBeenCalled();
     await arrive(480, page(480, { version: "v8" }));
     expect(onStale).toHaveBeenCalledTimes(2);
+  });
+
+  test("a page in dispute that contradicts again leaves the list stale, and nobody is told twice", async () => {
+    const { pages, arrive, answers, onStale, settled } = setup();
+    await arrive(440, page(440, { version: "v8" }));
+    answers.push(page(440, { version: "v8" }));
+    pages.commitOrder(pages.stage(COUNT, "v7", [], 0)!, "v7", []);
+    await settled();
+    await Promise.resolve();
+    expect(pages.isStale).toBe(true);
+    expect(pages.isRefuted).toBe(true);
+    expect(onStale).toHaveBeenCalledTimes(1);
+    // Nor does `retry()` ask for what has been answered.
+    const before = answers.length;
+    pages.retry();
+    expect(answers).toHaveLength(before);
+    expect(pages.isRefuted).toBe(true);
+  });
+
+  test("a page in dispute that fails to load is asked for again by retry()", async () => {
+    const { pages, arrive, answers, onError, offsets } = setup();
+    await arrive(440, page(440, { version: "v8" }));
+    answers.push(new Error("down"));
+    pages.commitOrder(pages.stage(COUNT, "v7", [], 0)!, "v7", []);
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledWith(440, expect.any(Error)));
+    expect(pages.isStale).toBe(true);
+    const before = offsets().length;
+    answers.push(page(440));
+    pages.retry();
+    expect(offsets().slice(before)).toEqual([440]);
+    await vi.waitFor(() => expect(pages.isStale).toBe(false));
+  });
+
+  test("a lookup in dispute is made again whole, and shows the list to be up to date", async () => {
+    const { pages, source } = setup();
+    const locate = vi
+      .fn<NonNullable<PageSource["locate"]>>()
+      .mockResolvedValueOnce({
+        count: COUNT,
+        version: "v8",
+        positions: [{ key: "row-700", index: 5 }],
+      })
+      .mockResolvedValueOnce({
+        count: COUNT,
+        version: "v7",
+        positions: [{ key: "row-700", index: 699 }],
+      });
+    source.locate = locate;
+    expect(await pages.locate(["row-700"])).toEqual({ status: "inconsistent", reason: "version" });
+    expect(pages.isStale).toBe(true);
+    pages.commitOrder(pages.stage(COUNT, "v7", [], 0)!, "v7", []);
+    await vi.waitFor(() => expect(pages.isStale).toBe(false));
+    expect(locate).toHaveBeenCalledTimes(2);
+    expect(locate.mock.calls[1]![0].keys).toEqual(["row-700"]);
+    expect(pages.order.indexOf("row-700")).toBe(699);
+  });
+
+  test("what the host stated wrongly is put right by the host stating what fits", () => {
+    const { pages } = setup();
+    expect(pages.stage(COUNT - 1, "v7", [], 0)).toBeNull();
+    expect(pages.isStale).toBe(true);
+    pages.commitOrder(pages.stage(COUNT, "v7", [], 0)!, "v7", []);
+    expect(pages.isStale).toBe(false);
+  });
+
+  test("another source is asked for what was in dispute", async () => {
+    const { pages, arrive, answers, offsets } = setup();
+    await arrive(440, page(440, { version: "v8" }));
+    const before = offsets().length;
+    answers.push(page(440));
+    pages.sourceChanged();
+    expect(offsets().slice(before)).toEqual([440]);
+    await vi.waitFor(() => expect(pages.isStale).toBe(false));
   });
 
   test("a page that never fits is reported once, although others do", async () => {
@@ -579,7 +659,7 @@ describe("RowPages.commitOrder", () => {
     expect(onStale).toHaveBeenCalledTimes(2);
   });
 
-  test("the same order keeps what is known, and a stale list stays stale until a page fits", async () => {
+  test("the same order keeps what is known, and a stale list stays stale until its dispute is settled", async () => {
     const { pages, arrive, offsets } = setup();
     await arrive(0, page(0));
     await arrive(20, page(20, { version: "v8" }));
@@ -589,12 +669,14 @@ describe("RowPages.commitOrder", () => {
     expect(detached).toHaveLength(0);
     expect(pages.order).toBe(order);
     expect(pages.order.indexOf("row-7")).toBe(6);
-    expect(pages.isStale).toBe(true);
     // Also the rows that came with it: the response can be from before the change.
+    expect(offsets().at(-1)).toBe(20);
+    expect(pages.isStale).toBe(true);
     const before = offsets().length;
     await arrive(0, page(0));
     expect(offsets().slice(before)).toEqual([0]);
-    expect(pages.isStale).toBe(false);
+    // The page that was in dispute has yet to answer: this one cannot stand in for it.
+    expect(pages.isStale).toBe(true);
   });
 
   test("gives up the lookups of an order that is left, and not those of one that stays", async () => {
@@ -765,24 +847,48 @@ describe("RowPages.stage for a list that is stale", () => {
     expect(pages.isStale).toBe(true);
   });
 
-  test("once stale, the same version with another count is a new order to take over", () => {
+  test("once stale, the same version with another count is no more of an order than before", () => {
     const { pages, onStale } = setup();
     pages.stage(COUNT - 1, "v7", [], 0);
-    const order = pages.stage(COUNT - 1, "v7", rows(1, 20), 0);
-    expect(order).not.toBeNull();
-    expect(order).not.toBe(pages.order);
-    expect(order!.size).toBe(COUNT - 1);
-    expect(order!.indexOf("row-20")).toBe(19);
+    expect(pages.stage(COUNT - 1, "v7", rows(1, 20), 0)).toBeNull();
+    expect(pages.isStale).toBe(true);
     expect(onStale).toHaveBeenCalledTimes(1);
   });
 
-  test("once stale, rows elsewhere than they were known to be are a new order as well", async () => {
+  test("once stale, rows elsewhere than they are known to be are refused again", async () => {
     const { pages, arrive } = setup();
     await arrive(0, page(0));
     expect(pages.stage(COUNT, "v7", rows(2, 21), 0)).toBeNull();
-    const order = pages.stage(COUNT, "v7", rows(2, 21), 0);
+    expect(pages.stage(COUNT, "v7", rows(2, 21), 0)).toBeNull();
+    expect(pages.order.indexOf("row-2")).toBe(1);
+  });
+
+  test("once stale, another version is an order to take over", () => {
+    const { pages } = setup();
+    pages.stage(COUNT - 1, "v7", [], 0);
+    const order = pages.stage(COUNT - 1, "v8", rows(1, 20), 0);
     expect(order).not.toBe(pages.order);
-    expect(order!.indexOf("row-2")).toBe(0);
+    expect(order!.size).toBe(COUNT - 1);
+  });
+});
+
+describe("RowPages.locate of a row that is known", () => {
+  test("an answer that says it is missing contradicts the order, and teaches nothing", async () => {
+    const { pages, source, arrive, onStale } = setup();
+    await arrive(0, page(0));
+    source.locate = vi.fn<NonNullable<PageSource["locate"]>>().mockResolvedValue({
+      count: COUNT,
+      version: "v7",
+      positions: [
+        { key: "row-1", missing: true },
+        { key: "row-700", index: 699 },
+      ],
+    });
+    const result = await pages.locate(["row-1", "row-700"], undefined, { includeKnown: true });
+    expect(result).toEqual({ status: "inconsistent", reason: "rows" });
+    expect(pages.order.indexOf("row-700")).toBeUndefined();
+    expect(pages.isStale).toBe(true);
+    expect(onStale).toHaveBeenCalledExactlyOnceWith("rows");
   });
 });
 

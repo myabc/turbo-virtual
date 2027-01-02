@@ -168,14 +168,33 @@ export class TurboVirtualListElement extends HTMLElement {
   reveal(key: string, options: RevealOptions = {}): Promise<HTMLElement | null> {
     if (!this.#running) return Promise.resolve(null);
     const pages = this.#pages;
-    if (pages.order.indexOf(key) !== undefined) {
-      const revealed = this.#position.reveal(key, options);
+    const refresh = this.#refresh;
+    const position = this.#position;
+    // Under way all the same, so that it ends whatever reveal there was, here or in
+    // another list of the scroller; then it has no row to go to, and moves nobody.
+    const none = () => position.reveal(key, options, () => Promise.resolve("missing"));
+    // Where any row is may be wrong, and nothing is coming that would tell.
+    if (pages.isRefuted && !this.#staleList.isBeingRefreshed && !refresh.isUnderWay) return none();
+    const isKnown = pages.order.indexOf(key) !== undefined;
+    // An order waits to take over, and no page comes meanwhile: only what is held is shown.
+    if (refresh.isBlocked && !(isKnown && pages.holds(key))) return none();
+    if (isKnown) {
+      const revealed = position.reveal(key, options);
       this.#window.render();
       return revealed;
     }
-    // Nobody knows where it is, and a source that only loads pages cannot find out.
-    if (!pages.canLocate) return Promise.resolve(null);
-    return this.#position.reveal(key, options, async (signal) => {
+    // A list without rows has no row to show, unless a refresh is about to bring some.
+    if (pages.order.size === 0 && !refresh.isUnderWay) return none();
+    if (!pages.canLocate) {
+      // Nobody knows where it is, and a source that only loads pages cannot find out: only
+      // a refresh that is under way can still bring it.
+      if (!refresh.isUnderWay) return none();
+      return position.reveal(key, options, async () => {
+        await refresh.whenEnded();
+        return pages.order.indexOf(key) === undefined ? "missing" : "found";
+      });
+    }
+    return position.reveal(key, options, async (signal) => {
       const result = await pages.locate([key], signal);
       if (result.status === "located") return result.missing.includes(key) ? "missing" : "found";
       if (result.status === "inconsistent") return "stale";
@@ -469,7 +488,10 @@ export class TurboVirtualListElement extends HTMLElement {
       isLoading: () => this.#pages.loading,
       isConfirmed: (key) => this.#pages.isConfirmed(key),
       isUnavailable: (key) => this.#pages.unavailable(key),
-      isHopeless: (key) => this.#pages.isHopeless(key, staleList.isBeingRefreshed),
+      isHopeless: (key) =>
+        this.#pages.isHopeless(key, staleList.isBeingRefreshed) ||
+        // No page comes while an order waits to take over.
+        (this.#refresh.isBlocked && !this.#pages.holds(key)),
       onRevealEnd: () => this.#pages.prune(),
       focusRow: (row) => this.#pins.focus(row),
       signal,

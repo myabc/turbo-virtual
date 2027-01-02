@@ -1459,12 +1459,16 @@ for (const { name, key, change } of [
     const result = await fixture.list.evaluate(
       async (host: TurboVirtualListElement, [key, change]) => {
         const server = host.source!;
-        let isRevealing = false;
+        let reveals!: () => void;
+        const revealing = new Promise<void>((resolve) => {
+          reveals = resolve;
+        });
         let isChanged = false;
+        // Another source is asked at once for what showed the list to be stale.
         host.source = {
-          load(request) {
-            // Its answer could show the keys to be right before the reveal has rendered.
-            if (!isRevealing) return new Promise(() => {});
+          async load(request) {
+            // Its answer would show the keys to be right before the reveal has begun.
+            await revealing;
             if (!isChanged) {
               isChanged = true;
               if (change === "source") host.source = server;
@@ -1474,9 +1478,10 @@ for (const { name, key, change } of [
           },
           locate: (request) => server.locate!(request),
         };
-        isRevealing = true;
         const wasStale = host.stale;
-        const row = await host.reveal(key, { focus: true });
+        const revealed = host.reveal(key, { focus: true });
+        reveals();
+        const row = await revealed;
         return { wasStale, id: row?.id ?? null };
       },
       [key, change] as const,
@@ -1499,10 +1504,11 @@ test("a page with other rows marks the list stale", async ({ page }) => {
   const { version } = await fixture.admin("remove", { id: "row-500" });
   // The new version with the old keys, so that only the rows can tell.
   await fixture.list.evaluate((host, version) => host.setAttribute("version", version), version);
-  await goTo(page, "row-900");
-  await fixture.expectKeysMatchServer();
-  await expect(fixture.row("row-900")).toHaveAttribute("data-index", "898");
-  expect(await seen(page)).toEqual([{ type: "turbo-virtual:stale", reason: "rows" }]);
+  await showStaleRow(page, fixture, 900);
+  await expect.poll(() => seen(page)).toEqual([{ type: "turbo-virtual:stale", reason: "rows" }]);
+  // The refresh that follows states the same version with another count, which cannot be
+  // either: the list stays as it is, and stale, until another version comes.
+  await expect(fixture.list).toHaveJSProperty("stale", true);
 });
 
 for (const { name, respond, rethrown } of [
