@@ -156,9 +156,8 @@ async function locateAt(where: URL, request: LocateRequest): Promise<Locations> 
     throw new InconsistentLookupError("version");
   }
   if (rest.some((part) => part.count !== first.count)) throw new InconsistentLookupError("rows");
+  // Two rows at one index, in one part or across them, are for whoever knows the version
+  // that was asked of: under another one, that is what the answer is to be refused for.
   const positions = answers.flatMap((part) => part.positions);
-  const indexes = positions.flatMap((position) => (position.missing ? [] : [position.index]));
-  // Within a part that was checked already; across them it is checked here.
-  if (new Set(indexes).size !== indexes.length) throw new InconsistentLookupError("rows");
   return { count: first.count, version: first.version, positions };
 }

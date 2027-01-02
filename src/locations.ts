@@ -87,7 +87,8 @@ export function uniqueKeys(keys: Iterable<string>): string[] {
 /**
  * Checks that `value` answers a lookup of `keys` in full: a count, a version, and for
  * each key exactly one entry that says where it is or that it is missing. Knows nothing
- * of the order that is held, nor of how the answer came.
+ * of the order that is held, nor of how the answer came. Whether what it says can be so
+ * is another matter, and comes after: {@link sharesIndex}.
  *
  * @throws TypeError for anything else. Nothing of such an answer may be used.
  */
@@ -110,7 +111,6 @@ export function validateLocations(
 
   const wanted = new Set(keys);
   const seen = new Set<string>();
-  const taken = new Set<number>();
   for (const entry of positions as unknown[]) {
     if (typeof entry !== "object" || entry === null) {
       throw new TypeError("A position has to be an object");
@@ -129,10 +129,17 @@ export function validateLocations(
     if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0 || index >= count) {
       throw new TypeError(`Row "${key}" needs an index in a list of ${count}, or to be missing`);
     }
-    // Each entry is as it has to be, and the two cannot both be so: as for the parts of
-    // an answer that do not fit each other, the list that answered is not the one asked.
-    if (taken.has(index)) throw new InconsistentLookupError("rows");
-    taken.add(index);
   }
   if (seen.size !== wanted.size) throw new TypeError("A lookup has to answer for every row");
+}
+
+/**
+ * Whether `locations` has two rows at one index. Each entry is as it has to be then, and
+ * the two cannot both be so: under the version that was asked of, the list that answered
+ * is not the one that is held. Under another version it is another list in any case,
+ * which is to be told first.
+ */
+export function sharesIndex({ positions }: Locations): boolean {
+  const indexes = positions.flatMap((position) => (position.missing ? [] : [position.index]));
+  return new Set(indexes).size !== indexes.length;
 }

@@ -1,5 +1,11 @@
 import type { StaleDetail } from "./events.ts";
-import { inconsistencyOf, type LookupResult, uniqueKeys, validateLocations } from "./locations.ts";
+import {
+  inconsistencyOf,
+  type LookupResult,
+  sharesIndex,
+  uniqueKeys,
+  validateLocations,
+} from "./locations.ts";
 import { PageLoader, type Page, type PageRow, type PageSource } from "./page-loader.ts";
 import { RowCache } from "./row-cache.ts";
 import { OrderConflict, type RowLocation, type RowOrder, SparseOrder } from "./row-order.ts";
@@ -236,6 +242,7 @@ export class RowPages {
 
     if (answer.version !== version) return this.#contradicted("version", asked);
     if (answer.count !== order.size) return this.#contradicted("rows", asked);
+    if (sharesIndex(answer)) return this.#contradicted("rows", asked);
     const hits = answer.positions.filter((position) => position.missing === undefined);
     try {
       // The whole answer first: a row that is known and said to be missing contradicts

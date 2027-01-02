@@ -4,6 +4,7 @@ import {
   inconsistencyOf,
   type LocateRequest,
   type Locations,
+  sharesIndex,
   uniqueKeys,
   validateLocations,
 } from "./locations.ts";
@@ -79,12 +80,26 @@ describe("validateLocations", () => {
     expect(() => validateLocations(answer(positions), ["a", "b"])).toThrow(TypeError);
   });
 
-  test("two keys at one index are an answer that contradicts itself", () => {
+  test("two keys at one index are well formed, and share an index", () => {
+    const locations = answer([
+      { key: "a", index: 1 },
+      { key: "b", index: 1 },
+    ]) as Locations;
+    expect(() => validateLocations(locations, ["a", "b"])).not.toThrow();
+    expect(sharesIndex(locations)).toBe(true);
+    const apart = answer([
+      { key: "a", index: 1 },
+      { key: "b", missing: true },
+    ]) as Locations;
+    expect(sharesIndex(apart)).toBe(false);
+  });
+
+  test("two keys at one index with a third left out are not well formed", () => {
     const positions = [
       { key: "a", index: 1 },
       { key: "b", index: 1 },
     ];
-    expect(() => validateLocations(answer(positions), ["a", "b"])).toThrow(InconsistentLookupError);
+    expect(() => validateLocations(answer(positions), ["a", "b", "c"])).toThrow(TypeError);
   });
 
   test("a hit in an empty list cannot be", () => {
@@ -261,6 +276,30 @@ describe("a batch teaches all positions or none", () => {
     expect(pages.known).toBe(0);
     expect(onStale.mock.calls).toEqual([["rows"]]);
     expect(onLocateError).not.toHaveBeenCalled();
+  });
+
+  test("two keys at one index under another version are of another version first", async () => {
+    const both = [
+      { key: "a", index: 1 },
+      { key: "b", index: 1 },
+    ];
+    const { locateKeys, onStale } = setup(() => Promise.resolve(answer(both, { version: "v8" })));
+    expect(await locateKeys(["a", "b"])).toEqual({ status: "inconsistent", reason: "version" });
+    expect(onStale.mock.calls).toEqual([["version"]]);
+  });
+
+  test("two keys at one index with a third left out fail the lookup", async () => {
+    const both = [
+      { key: "a", index: 1 },
+      { key: "b", index: 1 },
+    ];
+    const { pages, locateKeys, onLocateError, onStale } = setup(() =>
+      Promise.resolve(answer(both)),
+    );
+    expect((await locateKeys(["a", "b", "c"])).status).toBe("failed");
+    expect(onLocateError).toHaveBeenCalledOnce();
+    expect(onStale).not.toHaveBeenCalled();
+    expect(pages.isStale).toBe(false);
   });
 
   test.each([

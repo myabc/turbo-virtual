@@ -362,15 +362,19 @@ test.describe("what a lookup may answer", () => {
     });
   }
 
-  test("not two rows at one index, which is an answer that contradicts itself", async ({
+  test("two rows at one index, which is for the list to refuse by the version it asked of", async ({
     page,
   }) => {
     const { error, locations } = await locate(page, { locate: "", keys: ["row-1", "row-2"] }, () =>
       answer(hit("row-1", 5) + hit("row-2", 5)),
     );
-    expect(locations).toBeUndefined();
-    // Each entry is well formed: as for chunks that do not fit each other, the list is stale.
-    expect(error).toMatchObject({ isMarked: true, reason: "rows" });
+    // Each entry is well formed. That they cannot both be so makes the list stale, unless
+    // the answer is of another version, which only the list can tell.
+    expect(error).toBeUndefined();
+    expect(locations!.positions).toEqual([
+      { key: "row-1", index: 5 },
+      { key: "row-2", index: 5 },
+    ]);
   });
 
   test("not an answer without content, nor a failure", async ({ page }) => {
@@ -463,13 +467,17 @@ test.describe("a lookup of more keys than fit in one URL", () => {
     });
   }
 
-  test("is contradicted when two parts have different rows at one index", async ({ page }) => {
-    const { error } = await locate(page, { locate: "", keys: many }, (asked, nth) =>
+  test("hands on two parts with different rows at one index, for the list to refuse", async ({
+    page,
+  }) => {
+    const { error, locations } = await locate(page, { locate: "", keys: many }, (asked, nth) =>
       nth === 2
         ? answer(asked.keys.map((key, at) => hit(key, at === 0 ? 1000 : indexOf(key))).join(""))
         : answer(hits(asked.keys)),
     );
-    expect(error).toMatchObject({ isMarked: true, reason: "rows" });
+    expect(error).toBeUndefined();
+    const at = locations!.positions.filter((position) => position.index === 1000);
+    expect(at).toHaveLength(2);
   });
 
   test("a part that is malformed is that, whatever the others disagree about", async ({ page }) => {
