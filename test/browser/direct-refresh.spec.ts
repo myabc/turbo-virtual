@@ -1224,6 +1224,65 @@ test.describe("an order whose rows are looked up as the host states an order aga
     });
   }
 
+  for (let hops = 0; hops <= 8; hops++) {
+    test(`a morph ${hops} microtasks after an answer that does not fit brings its list element all the same`, async ({
+      page,
+    }) => {
+      const { list } = await openList(page, cards);
+      const result = await list.evaluate(async (host: TurboVirtualListElement, hops) => {
+        const server = host.source!;
+        const frames = async (count: number) => {
+          for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+        };
+        const rows = host.querySelector<HTMLElement>("[data-turbo-virtual-list]")!;
+        rows.querySelectorAll(":scope > [id]")[1]!.setAttribute("data-turbo-virtual-pin", "");
+        let version = host.version!;
+        const lookups: string[][] = [];
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        host.source = {
+          load: async (request) => ({ ...(await server.load(request)), version }),
+          async locate(request) {
+            const answer = await server.locate!(request);
+            lookups.push([...request.keys]);
+            if (lookups.length > 1) return { ...answer, version };
+            await held;
+            // Of neither the order that the list has nor the one that the host states.
+            return { ...answer, version: "neither" };
+          },
+        };
+        await frames(5);
+        version = "b";
+        host.setAttribute("version", "b");
+        while (lookups.length === 0) await frames(1);
+        release();
+        for (let hop = 0; hop < hops; hop++) await Promise.resolve();
+        // As Turbo morphs the host: it asks for the host, changes it, and asks for the list.
+        const morphs = (target: Element, newElement: Element) =>
+          target.dispatchEvent(
+            new CustomEvent("turbo:before-morph-element", {
+              bubbles: true,
+              cancelable: true,
+              detail: { newElement },
+            }),
+          );
+        const next = rows.cloneNode(false) as HTMLElement;
+        next.removeAttribute("data-turbo-virtual-rendered");
+        next.removeAttribute("style");
+        next.className = "of-c";
+        version = "c";
+        morphs(host, host.cloneNode(false) as Element);
+        host.setAttribute("version", "c");
+        morphs(rows, next);
+        await frames(10);
+        return { version: host.version, stale: host.stale, className: rows.className };
+      }, hops);
+      expect(result).toEqual({ version: "c", stale: false, className: "of-c" });
+    });
+  }
+
   test("an order that waits for a pinned row gives way to one stated as the source is replaced", async ({
     page,
   }) => {
