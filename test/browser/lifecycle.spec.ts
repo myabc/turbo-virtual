@@ -408,6 +408,34 @@ test("a morph to another src leaves out what cannot be a row", async ({ page }) 
   expect(text.filter(Boolean)).toEqual([]);
 });
 
+for (const { name, attribute, value, stays } of [
+  { name: "an offset that is no number", attribute: "offset", value: "bad", stays: true },
+  { name: "a pin that is no selector", attribute: "pin", value: "][", stays: false },
+]) {
+  test(`an element put back with ${name} takes its list up as it was`, async ({ page }) => {
+    const { list } = await openList(page);
+    const before = await list.evaluate((host: TurboVirtualListElement) => ({
+      count: host.count,
+      version: host.version,
+    }));
+    const after = await list.evaluate(
+      async (host: TurboVirtualListElement, [attribute, value]) => {
+        const parent = host.parentElement!;
+        const next = host.nextSibling;
+        host.remove();
+        host.setAttribute(attribute!, value!);
+        parent.insertBefore(host, next);
+        for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+        return { count: host.count, version: host.version, now: host.getAttribute(attribute!) };
+      },
+      [attribute, value],
+    );
+    // An offset counts for nothing in a list that has its rows. A pin has to be one.
+    expect(after).toEqual({ ...before, now: stays ? value : null });
+    await expectRealRows(page);
+  });
+}
+
 test("disconnecting stops everything", async ({ page }) => {
   // A scroller that stays, and can still be scrolled.
   const { admin, list } = await openList(page, { scroller: "outer", footer: 2000 });

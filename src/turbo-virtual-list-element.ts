@@ -1,13 +1,7 @@
 import { reportLoadError, reportLocateError, reportRefreshed, reportStale } from "./events.ts";
 import { HttpPageSource } from "./http-page-source.ts";
 import { fitsLayout } from "./layout-limit.ts";
-import {
-  isFormRow,
-  readHostOrder,
-  readInline,
-  readUnsigned,
-  validateRowMarkup,
-} from "./list-markup.ts";
+import { isFormRow, readHostOrder, readInline, validateRowMarkup } from "./list-markup.ts";
 import {
   checkedSource,
   type Page,
@@ -34,6 +28,8 @@ interface LeftRows {
   count: number;
   version: string;
   positions: RowLocation[];
+  /** The selector that rows were pinned by. */
+  pin: string;
   /** Why the list was out of date then; null when it was not. */
   stale: Staleness | null;
 }
@@ -781,6 +777,11 @@ export class TurboVirtualListElement extends HTMLElement {
     } finally {
       this.#isReflecting = false;
     }
+    // A pin that is no selector as well: rows are pinned by the one that was in use.
+    if (!isSelector(this, this.getAttribute("pin") ?? DEFAULT_PIN)) {
+      if (left.pin === DEFAULT_PIN) this.removeAttribute("pin");
+      else this.setAttribute("pin", left.pin);
+    }
     return true;
   }
 
@@ -865,6 +866,7 @@ export class TurboVirtualListElement extends HTMLElement {
       count: pages.order.size,
       version: pages.version,
       positions,
+      pin: this.#pins.selector,
       stale: pages.staleness,
     };
   }
@@ -1034,19 +1036,19 @@ export class TurboVirtualListElement extends HTMLElement {
   }
 
   /**
-   * The attributes that can change without starting over. `offset` is that of the rows in
-   * the markup, and counts only for markup that has just come.
+   * The attributes that can change without starting over. Not `offset`: that is of the
+   * rows in markup that has just come, and is read with them. Whatever it says counts
+   * for nothing in a list that has its rows, or when a script states an order.
    *
    * @throws TypeError when one is missing or malformed, or the list is too long to lay out.
    */
-  #readAttributes(): { count: number; version: string; offset: number; pin: string } {
+  #readAttributes(): { count: number; version: string; pin: string } {
     const { count, version } = readHostOrder(this);
     if (!fitsLayout(count)) throw new TypeError(`A list of ${count} rows is too long to lay out`);
-    const offset = this.hasAttribute("offset") ? readUnsigned(this, "offset") : 0;
     const pin = this.getAttribute("pin") ?? DEFAULT_PIN;
     // Throws when it is not a selector.
     this.matches(pin);
-    return { count, version, offset, pin };
+    return { count, version, pin };
   }
 
   /** Answers null, and says why on the console, when `read` throws. */
@@ -1062,6 +1064,16 @@ export class TurboVirtualListElement extends HTMLElement {
   #number(attribute: string, fallback: number): number {
     const value = Number.parseInt(this.getAttribute(attribute) ?? "", 10);
     return value > 0 ? value : fallback;
+  }
+}
+
+/** Whether `selector` is one that `element` can be matched against. */
+function isSelector(element: Element, selector: string): boolean {
+  try {
+    element.matches(selector);
+    return true;
+  } catch {
+    return false;
   }
 }
 
