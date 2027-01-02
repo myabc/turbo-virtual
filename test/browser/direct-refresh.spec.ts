@@ -817,7 +817,7 @@ test.describe("what a listener does as a refresh gives way or ends", () => {
       ]);
   });
 
-  test("the host states what was taken over before a request is given up, and no more once it is out", async ({
+  test("the host states what was taken over before a request is given up, and tells of it once", async ({
     page,
   }) => {
     const fixture = await openList(page, cards);
@@ -861,6 +861,10 @@ test.describe("what a listener does as a refresh gives way or ends", () => {
     );
     expect(status).toBe("committed");
     await frames(page);
-    expect(await page.evaluate(() => window.refreshLog)).toEqual([`version ${version} ${version}`]);
+    // Told also of a list that the listener has taken out: the order was taken over.
+    expect(await page.evaluate(() => window.refreshLog)).toEqual([
+      `version ${version} ${version}`,
+      "refreshed",
+    ]);
   });
 });

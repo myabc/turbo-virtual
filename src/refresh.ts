@@ -799,9 +799,9 @@ export class Refresh {
       this.#wake();
       // The rows in view are asked for again, whether or not anything has moved.
       if (!signal.aborted) window.render();
-      // Nobody is told of a list that has been taken out, or has started anew, meanwhile.
-      if (!signal.aborted)
-        options.onRefreshed({ count: proposal.count, version: proposal.version });
+      // One for every order that is taken over, also when a listener has taken the list
+      // out meanwhile: it is on record, and the call that brought it has said so.
+      options.onRefreshed({ count: proposal.count, version: proposal.version });
     }
     return isSettled;
   }
