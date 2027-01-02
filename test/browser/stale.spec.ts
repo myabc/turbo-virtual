@@ -1173,6 +1173,50 @@ function settled<T>(promise: Promise<T>): () => T | "pending" {
   return () => result;
 }
 
+test("a reveal on its way to a row does not wait without end for a refresh that looks rows up", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const fixture = await openRecovering(page);
+  await watch(page);
+  // The page that the row is on, then every lookup from when the order has changed.
+  let isChanged = false;
+  let releasePage = () => {};
+  const pageReleased = new Promise<void>((resolve) => (releasePage = resolve));
+  let pageReached = () => {};
+  const pageHeld = new Promise<void>((resolve) => (pageReached = resolve));
+  let lookupReached = () => {};
+  const lookupHeld = new Promise<void>((resolve) => (lookupReached = resolve));
+  await page.route(
+    (url) => url.pathname === "/rows",
+    async (route) => {
+      const { searchParams } = new URL(route.request().url());
+      if (searchParams.has("locate")) {
+        if (!isChanged) return route.fallback();
+        // Never answered.
+        lookupReached();
+        return;
+      }
+      if (searchParams.get("offset") === "0") return route.fallback();
+      pageReached();
+      await pageReleased;
+      return route.fallback();
+    },
+  );
+  const log = settled(revealLog(page));
+  await pageHeld;
+  await fixture.admin("move", { from: 264, to: 270 });
+  isChanged = true;
+  releasePage();
+  await expect.poll(() => seen(page)).toEqual([STALE_VERSION]);
+  // The refresh has come, and asks where the rows are that it must not lose.
+  await lookupHeld;
+  expect(log()).toBe("pending");
+  await page.clock.fastForward(PATIENCE);
+  await expect.poll(log).toEqual(["stale", "null"]);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 test("a reveal in a hidden list does not wait for a refresh without end", async ({ page }) => {
   await page.clock.install();
   const fixture = await openRecovering(page);

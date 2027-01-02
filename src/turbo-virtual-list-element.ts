@@ -611,10 +611,12 @@ export class TurboVirtualListElement extends HTMLElement {
       isConfirmed: (key) => this.#pages.isConfirmed(key),
       isUnavailable: (key) => this.#pages.unavailable(key),
       isHopeless: (key) =>
-        // A call of `refresh()` that is reading can put a stale list right as well.
+        // A call of `refresh()` can put a stale list right as well. Not the refresh that
+        // the list asked for itself: the time that it is allowed ends a reveal, whatever
+        // it is still doing.
         this.#pages.isHopeless(
           key,
-          staleList.isBeingRefreshed || (this.#pages.isStale && this.#refresh.isUnderWay),
+          staleList.isBeingRefreshed || (this.#pages.isStale && this.#refresh.isCalled),
         ) ||
         // Nothing that the list has can be gone by until `retry()` has found its rows.
         this.#refresh.hasFailed ||
