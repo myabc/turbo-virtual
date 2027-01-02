@@ -540,6 +540,8 @@ export class Refresh {
     const followed = followsEnd();
     let offset = this.#offsetToRead(before);
     let page: Page;
+    /** Pages read on the way to the end, which say where their rows are all the same. */
+    const passed: Page[] = [];
     for (let reads = 1; ; reads++) {
       call.offset = offset;
       // First, so that no render asks for it in between; then its request is given up.
@@ -565,12 +567,18 @@ export class Refresh {
       // The end has moved: its last page is where a reader who follows it is.
       const last = pages.pageOf(Math.max(0, page.count - 1));
       if (!followed || !followsEnd() || last === offset || reads > 2) break;
+      passed.push(page);
       pages.release(offset);
       offset = last;
     }
     let order: SparseOrder | null;
     try {
       order = pages.stage(page.count, page.version, page.rows, page.offset);
+      // Of the same list as the page at the end: a row that they hold is not gone.
+      for (const earlier of passed) {
+        if (earlier.version !== page.version || earlier.count !== page.count) continue;
+        order?.learn(earlier.rows.map(({ key }, at) => ({ key, index: earlier.offset + at })));
+      }
     } catch (error) {
       order = null;
       onError(offset, error);

@@ -675,6 +675,30 @@ test.describe("the page that a refresh reads", () => {
   });
 });
 
+test("a refresh that follows the end over to another page keeps what the first page showed", async ({
+  page,
+}) => {
+  // Without lookup: only the pages can tell that a pinned row is still in the list.
+  const fixture = await openList(page, { kind: "thread", n: 20, pageSize: 20 });
+  const { admin, list } = fixture;
+  const pinned = await list.evaluate((host) => {
+    const rows = host.querySelectorAll("[data-turbo-virtual-list] > [id]");
+    const last = rows[rows.length - 1]!;
+    last.setAttribute("data-turbo-virtual-pin", "");
+    return last.id;
+  });
+  const { count, version, keys } = await admin("append");
+  expect(count).toBe(21);
+  const status = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const late = new Promise<string>((resolve) => setTimeout(() => resolve("pending"), 3000));
+    return Promise.race([host.refresh().then(({ status }) => status), late]);
+  });
+  expect(status).toBe("committed");
+  expect(await committed(list)).toMatchObject({ count, version });
+  await expect(fixture.row(pinned)).toHaveAttribute("data-index", String(keys.indexOf(pinned)));
+  await expect(fixture.row(keys.at(-1)!)).toBeVisible();
+});
+
 test.describe("what a listener does as a refresh gives way or ends", () => {
   const PENDING = "pending";
 
