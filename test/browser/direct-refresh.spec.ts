@@ -1033,6 +1033,45 @@ test.describe("what showed the list to be out of date is asked again", () => {
     expect(await eventNames(page)).toEqual(["refreshed", "refreshed"]);
   });
 
+  test("not while refresh() reads the list anew, and once more when that has taken over", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { list } = fixture;
+    await disputeNextPage(page, fixture);
+    expect(await refreshHeld(list)).toBe("committed");
+    // Elsewhere, so that the page in dispute is not the one that a refresh reads.
+    await list.evaluate((host) => {
+      host.scrollTop = 0;
+    });
+    await frames(page, 5);
+    expect(await disputed(page)).toEqual({ asked: 1, open: 1, mostOpen: 1 });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      (url) => url.pathname === "/rows" && url.searchParams.get("offset") === "0",
+      async (route) => {
+        await held;
+        await route.continue();
+      },
+    );
+    const status = list.evaluate(async (host: TurboVirtualListElement) => {
+      return (await host.refresh()).status;
+    });
+    // Given up: what it would say of the list as it is counts for nothing until the
+    // refresh has said what the list is.
+    await expect.poll(() => disputed(page)).toMatchObject({ asked: 1, open: 0 });
+    await page.evaluate(() => window.disputed.release());
+    await frames(page, 5);
+    expect(await stale(list)).toBe(true);
+    release();
+    expect(await status).toBe("committed");
+    await expect.poll(() => stale(list)).toBe(false);
+    expect(await disputed(page)).toEqual({ asked: 2, open: 0, mostOpen: 1 });
+  });
+
   test("not of another source, when it was the host that stated what cannot be", async ({
     page,
   }) => {

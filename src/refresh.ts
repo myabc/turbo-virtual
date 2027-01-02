@@ -147,6 +147,8 @@ export class Refresh {
   /** Rows invalidated since the refresh that is under way began; `all` for every row. */
   #invalidated: Set<string> | "all" = new Set();
   #isDeferred = false;
+  /** Whether the element stops: nothing is asked of the source any more. */
+  #isStopping = false;
   /** Called once the refresh that is under way has ended, or waits for who knows how long. */
   #waiters: Array<() => void> = [];
 
@@ -273,6 +275,11 @@ export class Refresh {
     // its own, later than this call, and the host is left to say it.
     if (hadHost && !isInBatch && !this.#isBatchOpen && !signal.aborted) reflect();
     if (!this.#isLive(call)) return result;
+    // What is asked again of the list as it is waits for what this call brings: it is
+    // made once more when the call has taken over or has come to nothing.
+    this.#options.pages.holdChecks();
+    // Whoever was told that it is given up can have called `refresh()` in turn.
+    if (!this.#isLive(call)) return result;
     if (isInBatch) {
       // Not before the host is done changing.
       queueMicrotask(() => void this.#read(call));
@@ -323,6 +330,7 @@ export class Refresh {
    */
   stop(status: "disconnected" | "superseded", brought: Element | null = null): void {
     const direct = this.#direct;
+    this.#isStopping = true;
     this.#drop();
     // Only what came with the very change that ends this run stays: a list that starts
     // anew for another `src` opens with it. Rows from before are of the source that is gone.
@@ -522,6 +530,9 @@ export class Refresh {
     proposal?.abort.abort();
     const wasPaused = pages.isPaused;
     if (wasPaused) pages.resume();
+    // What a call of `refresh()` had held back is asked again of the list as it is,
+    // unless another call takes over, or the element stops.
+    else if (!next && !this.#isStopping) pages.startChecks();
     // Not while another refresh takes over from this one: whoever waits then waits for it.
     // Which one does is known only once the caller is done.
     queueMicrotask(() => {
