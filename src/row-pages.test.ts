@@ -944,6 +944,27 @@ describe("RowPages check that something else gets in the way of", () => {
     expect(pages.staleness?.isOwed).toBe(false);
   });
 
+  test("a call that read while a page contradicted does not have the check made by stating the same order", async () => {
+    const { pages, requests, arrive } = await checking();
+    const reading = {};
+    pages.holdChecks(reading);
+    // For the reader, who scrolls on while the call reads: its answer can be from before.
+    await arrive(40, page(40, { version: "v8" }));
+    restate(pages, "direct");
+    pages.releaseChecks(reading);
+    const asked = requests.length;
+    pages.startChecks();
+    expect(requests).toHaveLength(asked);
+    expect(pages.isStale).toBe(true);
+    // A call that began after it is another refresh, which has the page asked again.
+    const later = {};
+    pages.holdChecks(later);
+    restate(pages, "direct");
+    pages.releaseChecks(later);
+    pages.startChecks();
+    expect(requests.slice(asked).map(({ offset }) => offset)).toContain(20);
+  });
+
   test("what a refresh brings that cannot be leaves nothing to ask of a check held back", async () => {
     const { pages, requests } = await checking();
     const holder = {};

@@ -119,6 +119,11 @@ export class RowPages {
    * as it does. Nothing is asked again while there is one.
    */
   readonly #holders = new Set<object>();
+  /**
+   * Those of {@link #holders} that were reading when a contradiction came: stating the
+   * order that is held again is then no answer to it.
+   */
+  readonly #overtaken = new WeakSet<object>();
   /** Whether the run that the list is of has ended: nothing is asked again from then on. */
   #isClosed = false;
   /** The offsets of the pages that are asked again, and have not answered. */
@@ -429,7 +434,11 @@ export class RowPages {
     // answer can show the list to be up to date.
     if (this.#isStale) {
       const kind = this.#dispute?.kind ?? "host";
-      if (kind !== "host") this.#check = "due";
+      // Not for a call that was reading when the source showed once more that the list
+      // is not as it is held: what it brings can be from before. Only a refresh that
+      // has begun since is another one.
+      const isOvertaken = [...this.#holders].some((holder) => this.#overtaken.has(holder));
+      if (kind !== "host" && !isOvertaken) this.#check = "due";
       else if (origin === "host") this.#settleDispute();
     }
     return detached;
@@ -737,7 +746,9 @@ export class RowPages {
    * @returns Whether anything was still to be asked.
    */
   #refute(): boolean {
-    if (!this.#isStale || this.#check === "none") return false;
+    if (!this.#isStale) return false;
+    for (const holder of this.#holders) this.#overtaken.add(holder);
+    if (this.#check === "none") return false;
     abortAll(this.#endCheck());
     return true;
   }
