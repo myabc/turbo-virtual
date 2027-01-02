@@ -601,8 +601,10 @@ export class Refresh {
       const differs = passed.some(
         (earlier) => earlier.version === page.version && earlier.count !== page.count,
       );
-      if (differs) pages.dispute("rows");
-      order = differs ? null : pages.stage(page.count, page.version, page.rows, page.offset);
+      if (differs) pages.dispute("rows", "direct", page.offset);
+      order = differs
+        ? null
+        : pages.stage(page.count, page.version, page.rows, page.offset, "direct");
       // Of the same list as the page at the end: a row that they hold is not gone.
       for (const earlier of passed) {
         if (earlier.version !== page.version) continue;
@@ -766,7 +768,7 @@ export class Refresh {
             proposal.order.learn(rows.map(({ key }, at) => ({ key, index: (offset ?? 0) + at })));
           } catch {
             // A page has shown otherwise since the rows were checked.
-            pages.dispute("rows");
+            pages.dispute("rows", proposal.origin, offset ?? 0);
             if (this.#isCurrent(proposal)) this.reject();
             return null;
           }
@@ -780,7 +782,7 @@ export class Refresh {
         const invalidated = this.#invalidated;
         const fresh = invalidated === "all" ? [] : rows.filter(({ key }) => !invalidated.has(key));
         this.#invalidated = new Set();
-        detached = pages.commitOrder(proposal.order, version, fresh);
+        detached = pages.commitOrder(proposal.order, version, fresh, proposal.origin);
         if (proposal.list) options.adopt(proposal.list);
         this.#proposal = null;
         this.#before = null;
@@ -830,6 +832,10 @@ export class Refresh {
     if (isCommitted) {
       // Unless a listener has begun the next refresh: whoever waits then waits for that.
       if (!this.isUnderWay) this.#wake();
+      // Only now that the order is on record, for the call that brought it as well: the
+      // source is asked again for what showed the list to be out of date, and whoever
+      // answers can begin the next refresh.
+      if (!signal.aborted) pages.startChecks();
       // The rows in view are asked for again, whether or not anything has moved.
       if (!signal.aborted) window.render();
       // One for every order that is taken over, also when a listener has taken the list

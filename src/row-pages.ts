@@ -4,14 +4,25 @@ import { PageLoader, type Page, type PageRow, type PageSource } from "./page-loa
 import { RowCache } from "./row-cache.ts";
 import { OrderConflict, type RowLocation, type RowOrder, SparseOrder } from "./row-order.ts";
 
+/** A row and the index that it was known to be at. */
+interface KnownPosition {
+  key: string;
+  index: number;
+}
+
 /**
- * What showed the list to be out of date: the page at an offset, a lookup of keys, or what
- * the host stated. Kept for as long as the list is stale, wherever the reader goes.
+ * What showed the list to be out of date: the rows from an offset on, as many as were
+ * asked for then, a lookup of keys, or what the host stated. With `known`, the positions
+ * that were held when it came and that it contradicted. Kept for as long as the list is
+ * stale, wherever the reader goes, and whatever the list lets go of meanwhile.
  */
-type Dispute =
-  | { kind: "page"; offset: number }
-  | { kind: "lookup"; keys: readonly string[] }
+export type Dispute =
+  | { kind: "page"; offset: number; limit: number; known: readonly KnownPosition[] }
+  | { kind: "lookup"; keys: readonly string[]; known: readonly KnownPosition[] }
   | { kind: "host" };
+
+/** Who states an order: the host, by its markup, or a page that `refresh()` asked for. */
+export type OrderOrigin = "host" | "direct";
 
 /** Why a list is out of date, and what showed it. */
 export interface Staleness {
@@ -52,6 +63,11 @@ export interface RowPagesOptions {
   onError(offset: number, error: unknown): void;
   /** Called when a lookup has failed, or its answer was malformed. */
   onLocateError?(keys: readonly string[], error: unknown): void;
+  /**
+   * Called when asking again for what was in dispute has ended: the list is up to date,
+   * or stays out of date with nothing on its way that can show otherwise.
+   */
+  onChecked?(): void;
 }
 
 /**
@@ -73,10 +89,16 @@ export class RowPages {
   /** What showed the list to be stale, to be asked again before it counts as up to date. */
   #dispute: Dispute | null = null;
   #staleReason: StaleDetail["reason"] = "version";
-  /** Ends the asking again that is under way; null when none is. */
-  #check: AbortController | null = null;
-  /** Whether asking again has failed, and `retry()` is to have it asked once more. */
-  #isCheckOwed = false;
+  /**
+   * How far asking again for what is in dispute has come: `due` once an order is taken
+   * over and until {@link RowPages.startChecks}, `active` while the answer is on its way,
+   * and `owed` when it has failed, for `retry()` to have it asked once more.
+   */
+  #check: "none" | "due" | "active" | "owed" = "none";
+  /** The offsets of the pages that are asked again, and have not answered. */
+  readonly #checkPages = new Set<number>();
+  /** Ends the lookup that is made again; null when none is. */
+  #checkLookup: AbortController | null = null;
   /** Offsets whose page did not fit; asking for it again would loop. */
   readonly #refused = new Set<number>();
   /** Aborts the lookups of the source that is asked now. */
@@ -97,18 +119,24 @@ export class RowPages {
       this.#isReported = true;
       this.#staleReason = options.stale.reason;
       this.#dispute = options.stale.dispute;
+      // What was known then is known still: it is what an answer has to agree with.
+      this.#order.learn(knownOf(this.#dispute));
     }
     this.#loader = new PageLoader({
       source,
       pageSize,
-      onPage: (_offset, page, excluded) => {
-        this.commitPage(page, excluded);
+      onPage: (offset, page, excluded) => {
+        const fits = this.commitPage(page, excluded);
+        const isChecked = this.#pageChecked(offset, fits ? "fits" : "contradicts");
         // Last, so that nobody acts on the rows before it is known whether they fit.
         options.onChange();
+        if (isChecked) options.onChecked?.();
       },
       onError: (offset, error) => {
+        const isChecked = this.#pageChecked(offset, "failed");
         // The placeholders stay.
         options.onChange();
+        if (isChecked) options.onChecked?.();
         options.onError(offset, error);
       },
     });
@@ -216,7 +244,7 @@ export class RowPages {
       order.learn(hits);
     } catch {
       // A row where another is known to be, a known row somewhere else, or one gone.
-      return this.#contradicted("rows", asked);
+      return this.#contradicted("rows", asked, target ? [] : answer.positions);
     }
     const missing = answer.positions.flatMap((position) =>
       position.missing ? [position.key] : [],
@@ -239,7 +267,7 @@ export class RowPages {
    * its way that can still show otherwise.
    */
   get isRefuted(): boolean {
-    return this.#isStale && this.#check === null;
+    return this.#isStale && (this.#check === "none" || this.#check === "owed");
   }
 
   /**
@@ -268,9 +296,12 @@ export class RowPages {
    * come. One that is neither this nor confirmed may still come.
    */
   isHopeless(key: string, isBeingRefreshed: boolean): boolean {
+    if (isBeingRefreshed) return false;
+    // Asked again, and not answered: that tells whether the order is to be gone by.
+    if (this.#isStale && !this.isRefuted) return false;
     // In this order: to ask whether a row is unavailable counts as use of its HTML, and
     // so decides which rows are kept.
-    return !isBeingRefreshed && (this.isRefuted || this.unavailable(key));
+    return this.isRefuted || this.unavailable(key);
   }
 
   /** Whether HTML of a row is held, fresh or stale. */
@@ -322,14 +353,27 @@ export class RowPages {
    * requested again when wanted. Whoever calls has checked that all of it fits, and has
    * `order` know where `rows` are.
    *
+   * Nobody is asked anything here. Where the list stays out of date, what showed it is
+   * to be asked again: by {@link RowPages.startChecks}, once the caller has everything
+   * else in place.
+   *
+   * @param origin - Who stated the order. What the host stated wrongly before is put
+   * right only by the host.
    * @returns The controllers of what was under way for the list as it was: requests for
    * pages, and for another order also lookups. None of them is delivered any more. The
    * caller aborts them once everything else is in place, as whoever listens can call back in.
    */
-  commitOrder(order: SparseOrder, version: string, rows: readonly PageRow[]): AbortController[] {
+  commitOrder(
+    order: SparseOrder,
+    version: string,
+    rows: readonly PageRow[],
+    origin: OrderOrigin = "host",
+  ): AbortController[] {
     const isSame = order === this.#order;
     const detached = this.#loader.detachAll();
     this.#refused.clear();
+    // Whatever was asked again was asked before this order was stated.
+    this.#endCheck();
     if (!isSame) {
       detached.push(this.#lookups);
       this.#lookups = new AbortController();
@@ -344,9 +388,14 @@ export class RowPages {
     // the order then too. So they are requested as well, as only a later page can tell.
     if (!this.#isStale) for (const { key, html } of rows) this.#cache.set(key, html);
     else for (const { key, html } of rows) this.#cache.set(key, html, true);
-    // The same order again, which the host or a page has stated anew: what was in dispute
-    // is asked once more, and only that can show the list to be up to date.
-    if (this.#isStale) this.#recheck();
+    // The same order again, which the host or a page has stated anew. What the host had
+    // wrong it has put right by that. Anything else is asked once more, and only the
+    // answer can show the list to be up to date.
+    if (this.#isStale) {
+      const kind = this.#dispute?.kind ?? "host";
+      if (kind !== "host") this.#check = "due";
+      else if (origin === "host") this.#settleDispute();
+    }
     return detached;
   }
 
@@ -354,13 +403,15 @@ export class RowPages {
    * Takes a page that was asked for under this order, if it fits: its positions and its
    * HTML, all or none. One that does not fit teaches nothing, is not shown, and makes the
    * list stale.
+   *
+   * @returns Whether the page fits.
    */
-  commitPage(page: Page, excluded?: ReadonlySet<string>): void {
+  commitPage(page: Page, excluded?: ReadonlySet<string>): boolean {
     const reason = this.#mismatch(page);
     if (reason) {
       this.#refused.add(page.offset);
-      this.#reportStale(reason, { kind: "page", offset: page.offset });
-      return;
+      this.#reportStale(reason, () => this.#pageDispute(page.offset, positionsOf(page)));
+      return false;
     }
     this.#order.learn(positionsOf(page));
     for (const { key, html } of page.rows) {
@@ -368,6 +419,7 @@ export class RowPages {
       if (!excluded?.has(key)) this.#cache.set(key, html);
     }
     this.prune();
+    return true;
   }
 
   /** States the rows mounted now, and requests the pages of those that are not fresh. */
@@ -385,6 +437,11 @@ export class RowPages {
       const offset = this.pageOf(index);
       // What a refresh reads is its own to ask for, however often the list renders.
       if (!this.#refused.has(offset) && offset !== this.#reserved) offsets.add(offset);
+    }
+    // Wherever the reader is: a page that is asked again to tell whether the list is up
+    // to date. In view as well, one request serves both.
+    for (const offset of this.#checkPages) {
+      if (offset !== this.#reserved) offsets.add(offset);
     }
     this.prune();
     if (!this.#paused) this.#loader.want(offsets);
@@ -436,6 +493,7 @@ export class RowPages {
    * known to be. The list is then stale, and stays so however often the like is brought.
    *
    * @param offset - Index of the first of `rows`.
+   * @param origin - Who states it, which is who can put it right.
    * @throws TypeError when the rows are not well formed among themselves.
    */
   stage(
@@ -443,6 +501,7 @@ export class RowPages {
     version: string,
     rows: readonly PageRow[],
     offset: number,
+    origin: OrderOrigin = "host",
   ): SparseOrder | null {
     const positions = rows.map(({ key }, at) => ({ key, index: offset + at }));
     const proposed = () => {
@@ -458,7 +517,7 @@ export class RowPages {
       if (!(error instanceof OrderConflict)) throw error;
       // Also for a list that is known to be out of date: the same thing said twice is no
       // more of a new order than it was the first time. Only another version is.
-      this.#reportStale("rows", { kind: "host" });
+      this.#reportStale("rows", () => this.#disputeOf(origin, offset, positions));
       return null;
     }
     return this.#order;
@@ -476,6 +535,12 @@ export class RowPages {
       resolve = settle;
     });
     this.#paused = { promise, resolve };
+    // What was asked again is given up with the rest, and is asked once more should the
+    // list stay as it is.
+    if (this.#check === "active") {
+      this.#endCheck();
+      this.#check = "due";
+    }
     this.#loader.reset();
     this.#retireLookups();
   }
@@ -485,14 +550,113 @@ export class RowPages {
     const paused = this.#paused;
     this.#paused = null;
     paused?.resolve();
+    this.startChecks();
   }
 
   /**
    * Takes what a refresh has brought for evidence that the list is out of date: it cannot
    * be under the version that it names, by what is held of that.
+   *
+   * @param offset - Of the page that `refresh()` asked for, when that is what brought it.
    */
-  dispute(reason: StaleDetail["reason"]): void {
-    this.#reportStale(reason, { kind: "host" });
+  dispute(reason: StaleDetail["reason"], origin: OrderOrigin = "host", offset = 0): void {
+    this.#reportStale(reason, () => this.#disputeOf(origin, offset, []));
+  }
+
+  /**
+   * Asks again for what showed the list to be stale, when that is due: the rows of the
+   * page, or the whole lookup, once. Only an answer that fits the order, and what was
+   * known when the list went stale, shows the list to be up to date. One that contradicts
+   * again leaves the list stale, for another refresh; one that fails can be asked for
+   * with `retry()`. No other page can stand in for it, nor a request from before.
+   *
+   * Pages are asked for as any page is, so that a row that is invalidated meanwhile, a
+   * refresh that reads the page, and whoever ends the requests of the list all count for
+   * them as well.
+   */
+  startChecks(): void {
+    const dispute = this.#dispute;
+    if (this.#check !== "due" || this.#paused || !dispute || dispute.kind === "host") return;
+    this.#check = "active";
+    if (dispute.kind === "lookup") {
+      void this.#checkByLookup(dispute.keys);
+      return;
+    }
+    // As the pages are now, which need not be as they were when the rows were asked for.
+    const end = Math.min(dispute.offset + Math.max(1, dispute.limit), this.#order.size);
+    for (let offset = this.pageOf(dispute.offset); offset < end; offset += this.#pageSize) {
+      this.#checkPages.add(offset);
+      this.#refused.delete(offset);
+      // Nothing that was asked before counts.
+      this.#loader.supersede(offset);
+    }
+    if (this.#checkPages.size === 0) {
+      // Past the end of the list by now: no rows are there to be wrong.
+      this.#settleDispute();
+      this.#options.onChecked?.();
+      return;
+    }
+    this.want(this.#wanted);
+  }
+
+  /** Takes note of a page that has come or failed, and answers whether that ends a check. */
+  #pageChecked(offset: number, outcome: "fits" | "contradicts" | "failed"): boolean {
+    if (!this.#checkPages.has(offset)) return false;
+    if (outcome === "fits") {
+      this.#checkPages.delete(offset);
+      if (this.#checkPages.size > 0) return false;
+      this.#settleDispute();
+      return true;
+    }
+    this.#endCheck();
+    if (outcome === "failed") this.#check = "owed";
+    return true;
+  }
+
+  async #checkByLookup(keys: readonly string[]): Promise<void> {
+    const check = (this.#checkLookup = new AbortController());
+    const result = await this.locate(keys, check.signal, { includeKnown: true });
+    if (this.#checkLookup !== check) return;
+    this.#checkLookup = null;
+    if (result.status === "located") this.#settleDispute();
+    // Again what cannot be: only another refresh helps. Anything else can be asked again,
+    // also nobody being there to ask for now.
+    else this.#check = result.status === "inconsistent" ? "none" : "owed";
+    this.#options.onChecked?.();
+    this.#options.onChange();
+  }
+
+  /** Gives up the asking again that is under way. What is in dispute stays so. */
+  #endCheck(): void {
+    const pages = [...this.#checkPages];
+    this.#checkPages.clear();
+    const lookup = this.#checkLookup;
+    this.#checkLookup = null;
+    this.#check = "none";
+    for (const offset of pages) this.#loader.supersede(offset);
+    lookup?.abort();
+  }
+
+  /** What is in dispute when `origin` has stated what cannot be. */
+  #disputeOf(origin: OrderOrigin, offset: number, positions: readonly RowLocation[]): Dispute {
+    return origin === "host" ? { kind: "host" } : this.#pageDispute(offset, positions);
+  }
+
+  #pageDispute(offset: number, positions: readonly RowLocation[]): Dispute {
+    return { kind: "page", offset, limit: this.#pageSize, known: this.#contradictedBy(positions) };
+  }
+
+  /** The positions that are held and that `positions` cannot be true together with. */
+  #contradictedBy(positions: readonly RowLocation[]): KnownPosition[] {
+    const known = new Map<string, number>();
+    for (const { key, index } of positions) {
+      const held = this.#order.indexOf(key);
+      // Elsewhere, or said to be gone.
+      if (held !== undefined && held !== index) known.set(key, held);
+      const holder = index === undefined ? undefined : this.#order.at(index);
+      if (holder !== undefined && holder !== key) known.set(holder, index!);
+    }
+    return [...known].map(([key, index]) => ({ key, index }));
   }
 
   /** Settles once the source is asked for the list as it is: at once, unless paused. */
@@ -519,6 +683,8 @@ export class RowPages {
       if (key !== undefined) keep.add(key);
     }
     for (const key of this.#options.protectedKeys?.() ?? []) keep.add(key);
+    // What an answer has to agree with before the list counts as up to date again.
+    if (this.#dispute) for (const { key } of knownOf(this.#dispute)) keep.add(key);
     this.#order.retain(keep);
   }
 
@@ -547,9 +713,21 @@ export class RowPages {
     this.#refused.clear();
   }
 
-  /** Takes a lookup for evidence that the list is out of date. */
-  #contradicted(reason: StaleDetail["reason"], keys: readonly string[]): LookupResult {
-    this.#reportStale(reason, { kind: "lookup", keys });
+  /**
+   * Takes a lookup for evidence that the list is out of date.
+   *
+   * @param positions - What it answered, where that was well formed.
+   */
+  #contradicted(
+    reason: StaleDetail["reason"],
+    keys: readonly string[],
+    positions: readonly RowLocation[] = [],
+  ): LookupResult {
+    this.#reportStale(reason, () => ({
+      kind: "lookup",
+      keys,
+      known: this.#contradictedBy(positions),
+    }));
     return { status: "inconsistent", reason };
   }
 
@@ -558,10 +736,15 @@ export class RowPages {
    * the order fits. The order itself stays, as the source is one of the same list.
    */
   sourceChanged(): void {
+    const isDisputed = this.#isStale && this.#dispute !== null && this.#dispute.kind !== "host";
+    this.#endCheck();
     this.#retireLookups();
     this.#markStale();
-    // What was in dispute is for the new source to answer.
-    if (this.#isStale) this.#recheck();
+    // What a page or a lookup had wrong is for the new source to answer. Not what the
+    // host stated: that is as wrong as it was.
+    if (!isDisputed) return;
+    this.#check = "due";
+    this.startChecks();
   }
 
   /**
@@ -570,7 +753,9 @@ export class RowPages {
    */
   retry(): void {
     this.#loader.retry();
-    if (this.#isStale && this.#isCheckOwed) this.#recheck();
+    if (!this.#isStale || this.#check !== "owed") return;
+    this.#check = "due";
+    this.startChecks();
   }
 
   /**
@@ -593,20 +778,19 @@ export class RowPages {
 
   /** Aborts all requests, for pages and for positions, and forgets what earlier answers lacked. */
   reset(): void {
+    this.#endCheck();
     this.#forgetRequests();
     this.#retireLookups();
-    this.#check?.abort();
-    this.#check = null;
   }
 
   #isHeld(key: string): boolean {
     return this.#cache.get(key) !== undefined;
   }
 
-  #reportStale(reason: StaleDetail["reason"], dispute: Dispute): void {
+  #reportStale(reason: StaleDetail["reason"], dispute: () => Dispute): void {
     // The first of an episode is what is asked again: what follows can be its consequence.
     if (!this.#isStale) {
-      this.#dispute = dispute;
+      this.#dispute = dispute();
       this.#staleReason = reason;
     }
     this.#isStale = true;
@@ -626,95 +810,10 @@ export class RowPages {
 
   /** The list is up to date as far as anyone knows: nothing is in dispute. */
   #settleDispute(): void {
-    this.#check?.abort();
-    this.#check = null;
-    this.#isCheckOwed = false;
+    this.#endCheck();
     this.#dispute = null;
     this.#isStale = false;
     this.#isReported = false;
-  }
-
-  /**
-   * Asks again for what showed the list to be stale, once: the page, or the whole lookup.
-   * Only an answer that fits the order shows the list to be up to date. One that
-   * contradicts it again leaves the list stale, for another refresh; one that fails can
-   * be asked for with `retry()`. No other page can stand in for it.
-   */
-  #recheck(): void {
-    this.#check?.abort();
-    this.#isCheckOwed = false;
-    const dispute = this.#dispute;
-    // What the host stated is put right by the host stating what fits, which it has.
-    if (!dispute || dispute.kind === "host") {
-      this.#settleDispute();
-      return;
-    }
-    const check = (this.#check = new AbortController());
-    const options = this.#options;
-    const { source } = options;
-    const order = this.#order;
-    const isCurrent = () => this.#check === check && !check.signal.aborted;
-    const end = (isOwed: boolean) => {
-      this.#check = null;
-      this.#isCheckOwed = isOwed;
-    };
-    const askPage = async (offset: number) => {
-      let page: Page;
-      try {
-        page = await source.load({ offset, limit: this.#pageSize, signal: check.signal });
-      } catch (error) {
-        if (!isCurrent()) return;
-        end(true);
-        options.onError(offset, error);
-        return;
-      }
-      if (!isCurrent()) return;
-      if (this.#mismatch(page)) {
-        end(false);
-        return;
-      }
-      order.learn(positionsOf(page));
-      for (const { key, html } of page.rows) this.#cache.set(key, html);
-      this.#refused.delete(offset);
-      this.#settleDispute();
-    };
-    const askLookup = async (keys: readonly string[]) => {
-      const locate = source.locate?.bind(source);
-      if (!locate) {
-        // Nobody to ask for now.
-        end(true);
-        return;
-      }
-      let answer: unknown;
-      try {
-        answer = await locate({ keys, signal: check.signal });
-        if (!isCurrent()) return;
-        validateLocations(answer, keys);
-      } catch (error) {
-        if (!isCurrent()) return;
-        if (inconsistencyOf(error)) {
-          end(false);
-          return;
-        }
-        end(true);
-        options.onLocateError?.(keys, error);
-        return;
-      }
-      try {
-        if (answer.version !== this.#version || answer.count !== order.size) throw new RangeError();
-        order.check(answer.positions);
-      } catch {
-        end(false);
-        return;
-      }
-      order.learn(answer.positions.filter((position) => position.missing === undefined));
-      this.#settleDispute();
-    };
-    void (async () => {
-      await (dispute.kind === "page" ? askPage(dispute.offset) : askLookup(dispute.keys));
-      // Whoever waits to hear whether the list is up to date is told either way.
-      if (order === this.#order && this.#check === null) options.onChange();
-    })();
   }
 
   /**
@@ -744,6 +843,10 @@ function ended(signal: AbortSignal): Promise<never> {
     if (signal.aborted) end();
     else signal.addEventListener("abort", end, { once: true });
   });
+}
+
+function knownOf(dispute: Dispute): readonly KnownPosition[] {
+  return dispute.kind === "host" ? [] : dispute.known;
 }
 
 function positionsOf({ rows, offset }: Page): RowLocation[] {

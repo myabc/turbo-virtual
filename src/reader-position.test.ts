@@ -178,10 +178,11 @@ describe("ReaderPosition", () => {
 /** A lookup that the test settles, and what it was given. */
 function lookup() {
   const signals: AbortSignal[] = [];
-  const settle: Array<(outcome: "found" | "missing" | "failed" | "obsolete") => void> = [];
+  const settle: Array<(outcome: "found" | "missing" | "failed" | "obsolete" | "stale") => void> =
+    [];
   const look = vi.fn((signal: AbortSignal) => {
     signals.push(signal);
-    return new Promise<"found" | "missing" | "failed" | "obsolete">((resolve) =>
+    return new Promise<"found" | "missing" | "failed" | "obsolete" | "stale">((resolve) =>
       settle.push(resolve),
     );
   });
@@ -236,6 +237,38 @@ describe("a reveal of a row that the list has not seen", () => {
     hopes.isHopeless = true;
     reader.settleHopeless();
     reader.afterRender(new Map());
+    await turn();
+    expect(settled).toBeUndefined();
+    expect(reader.awaitingKey).toBe("z");
+  });
+
+  test("that waits for a stale list to be put right ends when that has taken too long, whatever is still to come", async () => {
+    const { reader, keys, rowWindow } = setup();
+    const { look, settle } = lookup();
+    const revealed = reader.reveal("z", {}, look);
+    settle[0]!("stale");
+    await turn();
+    expect(reader.awaitingKey).toBe("z");
+    // Asked again, as a refresh has left the order as it was: that answer is not in yet.
+    reader.lookUpAgain();
+    settle[1]!("stale");
+    await turn();
+    reader.endWait();
+    expect(await revealed).toBeNull();
+    // A late answer revives nothing, and moves nobody.
+    keys.push("z");
+    reader.lookUpAgain();
+    reader.resumeReveal();
+    await turn();
+    expect(rowWindow.scrollToIndex).not.toHaveBeenCalled();
+  });
+
+  test("whose row is still looked up for the first time is not ended for the time that a refresh has taken", async () => {
+    const { reader } = setup();
+    const { look } = lookup();
+    let settled: HTMLElement | null | undefined;
+    void reader.reveal("z", {}, look).then((row) => (settled = row));
+    reader.endWait();
     await turn();
     expect(settled).toBeUndefined();
     expect(reader.awaitingKey).toBe("z");

@@ -14,6 +14,20 @@ declare global {
     /** Whether a source of a test holds every page from now on. */
     holdsLoads?: boolean;
     inner?: Promise<RefreshResult>;
+    /** The page that {@link disputeNextPage} has answer wrongly once, and its requests. */
+    disputed: {
+      offset: number | null;
+      /** Requests for it since the wrong answer, but for the one that `refresh()` reads. */
+      asked: number;
+      open: number;
+      mostOpen: number;
+      isHeld: boolean;
+      release(): void;
+      /** Called as each of those requests is made, with its number. */
+      onAsked(nth: number): void;
+      /** Set before a call of `refresh()`: its first page is the one that it reads. */
+      skipsNext: boolean;
+    };
   }
 }
 
@@ -758,6 +772,185 @@ test("a refresh whose pages state one version with two counts takes nothing over
   expect(await eventNames(page)).toEqual(["stale"]);
   expect(await committed(list)).toEqual(before);
   await expect(fixture.row(pinned)).toBeAttached();
+});
+
+test.describe("what showed the list to be out of date is asked again", () => {
+  /**
+   * Has the next page that the reader needs come under another version, once: the list is
+   * then out of date, with that page in dispute and in view. Its later requests are
+   * counted, and held from the moment that `isHeld` is set.
+   */
+  async function disputeNextPage(page: Page, fixture: Fixture) {
+    const { list } = fixture;
+    await goTo(page, "row-300", 15);
+    await list.evaluate((host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const releases: Array<() => void> = [];
+      const state: Window["disputed"] = {
+        offset: null,
+        asked: 0,
+        open: 0,
+        mostOpen: 0,
+        isHeld: false,
+        release: () => {
+          state.isHeld = false;
+          for (const release of releases.splice(0)) release();
+        },
+        onAsked: () => {},
+        skipsNext: false,
+      };
+      window.disputed = state;
+      const source: PageSource = {
+        async load(request) {
+          if (state.offset === null) {
+            state.offset = request.offset;
+            return { ...(await server.load(request)), version: "another" };
+          }
+          const isRead = state.skipsNext;
+          state.skipsNext = false;
+          if (isRead || request.offset !== state.offset) return server.load(request);
+          state.mostOpen = Math.max(state.mostOpen, ++state.open);
+          try {
+            state.onAsked(++state.asked);
+            if (state.isHeld) {
+              await new Promise<void>((resolve) => {
+                releases.push(resolve);
+                request.signal.addEventListener("abort", () => resolve());
+              });
+            }
+            return await server.load(request);
+          } finally {
+            state.open--;
+          }
+        },
+        locate: (request) => server.locate!(request),
+      };
+      host.source = source;
+    });
+    await frames(page);
+    // Further down, where nothing is held.
+    await list.evaluate((host) => {
+      host.scrollTop += 6 * host.clientHeight;
+    });
+    await expect
+      .poll(() => list.evaluate((host: TurboVirtualListElement) => host.stale))
+      .toBe(true);
+    await frames(page);
+  }
+  const disputed = (page: Page) =>
+    page.evaluate(() => {
+      const { asked, open, mostOpen } = window.disputed;
+      return { asked, open, mostOpen };
+    });
+  const stale = (list: Fixture["list"]) =>
+    list.evaluate((host: TurboVirtualListElement) => host.stale);
+  /** Calls `refresh()` with the page in dispute held from then on, but for what the call reads. */
+  const refreshHeld = (list: Fixture["list"]) =>
+    list.evaluate(async (host: TurboVirtualListElement) => {
+      window.disputed.isHeld = true;
+      window.disputed.skipsNext = true;
+      return (await host.refresh()).status;
+    });
+
+  test("by one request, though the page is in view, and nobody is moved meanwhile", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { list, row } = fixture;
+    await disputeNextPage(page, fixture);
+    await watchEvents(page);
+    expect(await refreshHeld(list)).toBe("committed");
+    await frames(page, 5);
+    expect(await disputed(page)).toEqual({ asked: 1, open: 1, mostOpen: 1 });
+    expect(await stale(list)).toBe(true);
+
+    // A row that is held, and known to be where it was: that is what is in doubt.
+    const top = await list.evaluate((host) => host.scrollTop);
+    await list.evaluate((host: TurboVirtualListElement) => {
+      window.refreshLog = [];
+      void host.reveal("row-300").then((found) => window.refreshLog.push(found?.id ?? "null"));
+    });
+    await frames(page, 5);
+    expect(await list.evaluate((host) => host.scrollTop)).toBe(top);
+    expect(await page.evaluate(() => window.refreshLog)).toEqual([]);
+
+    await page.evaluate(() => window.disputed.release());
+    await expect.poll(() => stale(list)).toBe(false);
+    await expect.poll(() => page.evaluate(() => window.refreshLog)).toEqual(["row-300"]);
+    await expect(row("row-300")).toBeInViewport();
+    expect(await disputed(page)).toMatchObject({ mostOpen: 1 });
+    // The order was taken over once, and is not said to be again for being right.
+    expect(await eventNames(page)).toEqual(["refreshed"]);
+  });
+
+  test("and a reveal that waits for the answer ends when that is wrong again", async ({ page }) => {
+    const fixture = await openList(page, cards);
+    const { list } = fixture;
+    await disputeNextPage(page, fixture);
+    expect(await refreshHeld(list)).toBe("committed");
+    const top = await list.evaluate((host) => host.scrollTop);
+    const revealed = list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const found = host.reveal("row-300");
+      // The same again, for whoever asks from now on.
+      window.disputed.release();
+      host.source = {
+        load: async (request) => ({ ...(await server.load(request)), version: "another" }),
+      };
+      return (await found)?.id ?? null;
+    });
+    expect(await revealed).toBeNull();
+    expect(await stale(list)).toBe(true);
+    expect(await list.evaluate((host) => host.scrollTop)).toBe(top);
+  });
+
+  test("only once the refresh is on record, for a source that calls refresh() as it is asked", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { list } = fixture;
+    await disputeNextPage(page, fixture);
+    await watchEvents(page);
+    const statuses = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const state = window.disputed;
+      state.onAsked = (nth) => {
+        if (nth !== 1) return;
+        state.skipsNext = true;
+        window.inner = host.refresh();
+      };
+      state.skipsNext = true;
+      const first = await host.refresh();
+      return [first.status, (await window.inner!).status];
+    });
+    expect(statuses).toEqual(["committed", "committed"]);
+    await expect.poll(() => stale(list)).toBe(false);
+    expect(await eventNames(page)).toEqual(["refreshed", "refreshed"]);
+  });
+
+  test("not of another source, when it was the host that stated what cannot be", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { list } = fixture;
+    await goTo(page, "row-300", 15);
+    const before = await committed(list);
+    await list.evaluate((host: TurboVirtualListElement) => {
+      host.setAttribute("count", String(host.count - 1));
+    });
+    await expect.poll(() => stale(list)).toBe(true);
+    await list.evaluate((host: TurboVirtualListElement) => {
+      const server = host.source!;
+      host.source = { load: (request) => server.load(request) };
+    });
+    await frames(page, 5);
+    expect(await stale(list)).toBe(true);
+    // The host, stating what fits.
+    await list.evaluate((host: TurboVirtualListElement, count) => {
+      host.setAttribute("count", String(count));
+    }, before.count);
+    await expect.poll(() => stale(list)).toBe(false);
+    expect(await committed(list)).toEqual(before);
+  });
 });
 
 test.describe("what a listener does as a refresh gives way or ends", () => {

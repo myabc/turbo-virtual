@@ -13,8 +13,13 @@ export interface StaleListOptions {
    * being found in what it brought.
    */
   isReconciling(): boolean;
-  /** Called when a refresh is no longer to be waited for. */
-  onGivenUp(): void;
+  /**
+   * Called when a refresh is no longer to be waited for.
+   *
+   * @param isOverdue - Whether for the time that it has taken, and not for having come
+   * to nothing: whatever else is under way for the list then takes too long as well.
+   */
+  onGivenUp(isOverdue: boolean): void;
   /**
    * Tells the application. False when nothing is to follow: it cancels that, or takes the
    * list away.
@@ -86,7 +91,7 @@ export class StaleList {
     }
     this.#timer = setTimeout(() => {
       this.#isOverdue = true;
-      this.#options.onGivenUp();
+      this.#options.onGivenUp(true);
     }, PATIENCE);
     this.#request();
   }
@@ -128,7 +133,7 @@ export class StaleList {
     // Nothing is waited for any longer, so nothing is given up later either.
     clearTimeout(this.#timer);
     // A reveal may be waiting for a refresh that has not helped.
-    this.#options.onGivenUp();
+    this.#options.onGivenUp(false);
   }
 
   #request(): void {

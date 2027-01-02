@@ -17,10 +17,15 @@ function setup({ recovers = true } = {}) {
   const requestRefresh = vi.fn<() => RefreshRequest>(() => "busy");
   /** For each call of `onGivenUp`, whether the list still counted as being refreshed. */
   const givenUp: boolean[] = [];
+  /** For each of those calls, whether it was for the time that the refresh has taken. */
+  const overdue: boolean[] = [];
   const list = new StaleList({
     isStale: () => is.stale,
     isReconciling: () => is.reconciling,
-    onGivenUp: () => givenUp.push(list.isBeingRefreshed),
+    onGivenUp: (isOverdue) => {
+      givenUp.push(list.isBeingRefreshed);
+      overdue.push(isOverdue);
+    },
     report,
     recovers: () => is.recovering,
     onIdle,
@@ -33,6 +38,7 @@ function setup({ recovers = true } = {}) {
     onIdle,
     requestRefresh,
     givenUp,
+    overdue,
     find: () => list.found({ reason: "version" }),
     idle: () => tellIdle(),
     /** Sets or removes `recover`, and says so, as the element does. */
@@ -353,6 +359,18 @@ describe("StaleList", () => {
   });
 
   describe("after 10 seconds", () => {
+    test("says that the refresh is given up for the time it has taken, and not otherwise", () => {
+      const { overdue, find, idle, is } = setup();
+      find();
+      vi.advanceTimersByTime(PATIENCE);
+      expect(overdue).toEqual([true]);
+      // One that comes to nothing before that is given up at once, for that.
+      find();
+      is.stale = false;
+      idle();
+      expect(overdue).toEqual([true, false]);
+    });
+
     test.each(["owed", "canceled"])("a refresh that is %s is given up, but still made", (state) => {
       const { list, requestRefresh, givenUp, find, idle, start } = setup();
       const request = state === "canceled" ? start() : null;

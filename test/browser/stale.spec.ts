@@ -1356,10 +1356,14 @@ for (const { key, log } of [
     const { held, release } = await holdNext(page, "/");
     const version = await deleteHeldRow(page, fixture);
     await held;
+    const before = await fixture.list.evaluate((host) => host.scrollTop);
     const revealed = settled(revealLog(page, key));
-    // Shown already, and could be taken for the answer.
-    await expect(fixture.row(key)).toBeInViewport();
-    await expect(fixture.row(key)).not.toBeFocused();
+    // Where the list holds the row to be is in doubt: nobody is moved there meanwhile.
+    await page.evaluate(async () => {
+      for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+    });
+    expect(await fixture.list.evaluate((host) => host.scrollTop)).toBe(before);
+    await expect(fixture.row(key)).not.toBeAttached();
     expect(revealed()).toBe("pending");
     release();
     await expect.poll(revealed).toEqual(log);

@@ -315,8 +315,9 @@ export class ReaderPosition {
   }
 
   /**
-   * Has a reveal look its row up again, whose lookup showed the list to be stale: call
-   * when a refresh has left the order as it is, so that nothing has been found for it.
+   * Has a reveal look its row up again, which found the list to be stale: call when a
+   * refresh has left the order as it is, so that nothing has been found for it, and when
+   * what showed the list to be stale has been asked again.
    */
   lookUpAgain(): void {
     const reveal = this.#reveal;
@@ -354,6 +355,17 @@ export class ReaderPosition {
     // While its row is looked up there is something to wait for, whatever the list holds.
     if (!reveal || (reveal.isAwaiting && !reveal.isLookedUp)) return;
     if (this.#options.isHopeless(reveal.key)) this.release();
+  }
+
+  /**
+   * Ends a reveal that waits for the list to be up to date, as that has taken too long:
+   * whatever is still to come moves nobody for it. Any other reveal ends only when
+   * nothing can come of it.
+   */
+  endWait(): void {
+    const reveal = this.#reveal;
+    if (reveal?.isAwaiting && reveal.isLookedUp) this.release();
+    else this.settleHopeless();
   }
 
   /**

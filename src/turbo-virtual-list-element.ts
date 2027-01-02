@@ -11,7 +11,7 @@ import {
 } from "./page-loader.ts";
 import { DEFAULT_PIN, PinnedRows } from "./pinned-rows.ts";
 import type { Place } from "./place.ts";
-import { ReaderPosition, type RevealOptions } from "./reader-position.ts";
+import { type RevealLookup, ReaderPosition, type RevealOptions } from "./reader-position.ts";
 import { Refresh, type RefreshResult } from "./refresh.ts";
 import { bringBack, isUnplaced, parseRow, Renderer, setAside } from "./renderer.ts";
 import type { RowLocation } from "./row-order.ts";
@@ -200,6 +200,20 @@ export class TurboVirtualListElement extends HTMLElement {
     // Not even that where its rows could not be looked up, until `retry()` asks again.
     if (refresh.hasFailed) return none();
     if (refresh.isBlocked && !(isKnown && pages.holds(key))) return none();
+    if (pages.isStale) {
+      // Out of date, and something is under way that can put it right: the reveal waits
+      // for that. Nobody is moved to where a row is said to be meanwhile, known or not.
+      return position.reveal(key, options, async (signal) => {
+        if (refresh.isUnderWay) await refresh.whenEnded();
+        // Ended meanwhile: nothing is asked for it.
+        if (signal.aborted) return "failed";
+        // Asked again when the list is refreshed, or is found to be up to date after all.
+        if (pages.isStale) return "stale";
+        if (pages.order.indexOf(key) !== undefined) return "found";
+        if (!pages.canLocate) return "missing";
+        return this.#lookUp(key, signal);
+      });
+    }
     if (isKnown) {
       const revealed = position.reveal(key, options);
       this.#window.render();
@@ -216,12 +230,15 @@ export class TurboVirtualListElement extends HTMLElement {
         return pages.order.indexOf(key) === undefined ? "missing" : "found";
       });
     }
-    return position.reveal(key, options, async (signal) => {
-      const result = await pages.locate([key], signal);
-      if (result.status === "located") return result.missing.includes(key) ? "missing" : "found";
-      if (result.status === "inconsistent") return "stale";
-      return result.status === "obsolete" ? "obsolete" : "failed";
-    });
+    return position.reveal(key, options, (signal) => this.#lookUp(key, signal));
+  }
+
+  /** Asks the source where a row is, for a reveal of it. */
+  async #lookUp(key: string, signal: AbortSignal): Promise<RevealLookup> {
+    const result = await this.#pages.locate([key], signal);
+    if (result.status === "located") return result.missing.includes(key) ? "missing" : "found";
+    if (result.status === "inconsistent") return "stale";
+    return result.status === "obsolete" ? "obsolete" : "failed";
   }
 
   /**
@@ -463,7 +480,10 @@ export class TurboVirtualListElement extends HTMLElement {
       isStale: () => this.#pages.isStale,
       isReconciling: () => this.#refresh.isUnderWay,
       // Not by a render, which a hidden list does without.
-      onGivenUp: () => this.#position.settleHopeless(),
+      onGivenUp: (isOverdue) => {
+        if (isOverdue) this.#position.endWait();
+        else this.#position.settleHopeless();
+      },
       // A listener can take the element out, which ends this run.
       report: (detail) => reportStale(this, detail) && !signal.aborted,
       recovers: () => this.getAttribute("recover") === "auto",
@@ -489,6 +509,11 @@ export class TurboVirtualListElement extends HTMLElement {
       onStale: (reason) => staleList.found({ reason }),
       onError: (offset, error) => reportLoadError(this, { offset, error }),
       onLocateError: (keys, error) => reportLocateError(this, { keys, error }),
+      // A reveal that waited to hear whether the list is up to date goes on, or ends.
+      onChecked: () => {
+        this.#position.lookUpAgain();
+        this.#position.settleHopeless();
+      },
     });
     this.#window = new RowWindow({
       host: this,
