@@ -596,6 +596,9 @@ export class TurboVirtualListElement extends HTMLElement {
     const revealed = this.#position.revealKey;
     if (revealed !== null) yield revealed;
     yield* this.#pins.staysMounted;
+    // Focus that a refresh carries to a row that is not mounted yet, nor held so far.
+    const focused = this.#pins.awaitsFocus;
+    if (focused !== null) yield focused;
     // For as long as a new order waits: what is brought over is told by where it was.
     yield* this.#refresh.keys();
   }

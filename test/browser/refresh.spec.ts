@@ -948,18 +948,17 @@ test("a reveal goes on through a refresh", async ({ page }) => {
   await expect(row("row-902")).not.toBeInViewport();
 });
 
-test("focus waits for a neighbor that is not mounted", async ({ page }) => {
+test("focus is not brought to a neighbor that is not mounted", async ({ page }) => {
   const fixture = await setUp(page, {});
   const { admin, row } = fixture;
   const { key, offset } = await wheelAway(page);
   await expect(row("row-266")).not.toBeAttached();
   await admin("remove", { id: "row-265" });
-  await admin("hold");
   await fixture.refresh();
-  await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
-  await admin("release");
-  await expect(row("row-266")).toBeFocused();
   await expect(row("row-265")).not.toBeAttached();
+  // Only a row that the reader could see beside it takes focus from a row that is gone.
+  await expect(row("row-266")).not.toBeAttached();
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
   await expectPlace(page, key, offset);
 });
 

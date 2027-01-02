@@ -386,7 +386,7 @@ Instead of refreshing through Turbo, you can also call [`refresh()`](#refreshing
 - With two lists in one scroller, a newer `reveal()` or restore of the reader's place in one list ends a pending one in the other.
 - The reader's place is not kept when a frame is replaced without morphing, or on back and forward navigation. A page that Turbo restores from its cache opens with the rows that were in the DOM and fetches them anew by where the reader is; a row that was pinned far from there, and what was typed in it, is not kept.
 - The list does not know which rows it has not loaded. When a refresh removes the row at the top of the view and neither a page nor a lookup says so, the reader's place is kept by index, which can be a few rows off. With `locate` the element is told that the row is gone, and goes to its neighbor.
-- A list has at most 1,000,000 rows. Browsers also limit how high an element can be, at some tens of millions of px depending on the browser, so a list whose rows add up to more cannot be scrolled to its end. The element does not detect that.
+- A list has at most 1,000,000 rows, which guards memory only. Browsers limit how high an element can be much earlier: 33,554,428 px in Chromium and WebKit, and 17,895,697 px in Firefox, as measured with Playwright 1.66. That is about 380,000 rows of 88 px in Chromium and WebKit, and about 200,000 in Firefox. A list whose rows add up to more cannot be scrolled to its end, and in Firefox it can lose its height altogether. The element does not detect that.
 - Tables (`tbody > tr`) and grids are not supported.
 - Drag and drop, selection and grouped lists are left to the application.
 

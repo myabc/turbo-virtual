@@ -59,6 +59,11 @@ export class PinnedRows {
     return this.#read();
   }
 
+  /** The row that focus is on its way to, whose position has to last until it is mounted. */
+  get awaitsFocus(): string | null {
+    return this.#focus?.key ?? null;
+  }
+
   /** Lets go of rows that are no longer in the list: nothing is held for them. */
   release(keys: Iterable<string>): void {
     for (const key of keys) {

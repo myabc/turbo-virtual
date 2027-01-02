@@ -87,9 +87,12 @@ test("a list past the browser's scroll height is recorded, not judged", async ({
   const reached = await reach(page, 1000, 40_000);
   await record("rows-of-40000px", reached, page);
 
-  // What the engine does with 40,000,000 px is its own: only that the list still works is asked.
+  // What the engine does with 40,000,000 px is its own, and recorded: Chromium and WebKit
+  // cut the height off at 33,554,428 px, and Firefox, which ends at 17,895,697 px, gives
+  // the list no height at all. Only that the element goes on without throwing is asked.
   expect(reached.requested).toBe(40_000_000);
-  expect(reached.actual).toBeGreaterThan(0);
+  expect(reached.actual).toBeGreaterThanOrEqual(0);
+  expect(reached.actual).toBeLessThan(reached.requested);
   expect(reached.lastMounted).toBeGreaterThanOrEqual(0);
   expect(["pending", "null", "row-1000"]).toContain(reached.reveal);
 });

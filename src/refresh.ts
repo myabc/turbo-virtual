@@ -732,7 +732,7 @@ export class Refresh {
 
   /** What there is to bring along now, with the reader's place as it was when the refresh began. */
   #candidates(): Candidates {
-    const { pins, position, scroller } = this.#options;
+    const { pins, position, scroller, list } = this.#options;
     let before = this.#before ?? this.#capture();
     if (scroller.claim !== before.claim) {
       if (scroller.isTakenFrom(position)) {
@@ -751,8 +751,9 @@ export class Refresh {
       focus = now;
       focusNeighbors = this.#around(now.key);
       if (this.#before) Object.assign(this.#before, { focus, focusNeighbors });
-    } else if (!now && focus && !position.isHidden && focus.record.element.isConnected) {
+    } else if (!now && focus && !position.isHidden && list.contains(focus.record.element)) {
       // Left by the reader, with the row still there to have it: nothing is brought back.
+      // A row that a morph has moved to another list is gone from this one.
       focus = null;
       focusNeighbors = [];
       if (this.#before) Object.assign(this.#before, { focus, focusNeighbors });
@@ -799,21 +800,17 @@ export class Refresh {
   }
 
   /**
-   * The rows that the order knows around the row `key`, that row left out. Mounted or not:
-   * focus goes to a row that is brought in for it.
+   * The rows mounted with content around the row `key`, that row left out. Only those: a
+   * row that is not on the screen is not brought in to take focus.
    */
   #around(key: string): Neighbor[] {
     const { pages, pageSize } = this.#options;
-    const { order } = pages;
-    const index = order.indexOf(key);
+    const index = pages.order.indexOf(key);
     if (index === undefined) return [];
-    const rows: Neighbor[] = [];
-    const last = Math.min(order.size - 1, index + pageSize);
-    for (let at = Math.max(0, index - pageSize); at <= last; at++) {
-      const neighbor = at === index ? undefined : order.at(at);
-      if (neighbor !== undefined) rows.push({ key: neighbor, index: at });
-    }
-    return rows;
+    return this.#mounted()
+      .filter((row) => row.key !== key && Math.abs(row.index - index) <= pageSize)
+      .map((row) => ({ key: row.key, index: row.index }))
+      .toSorted((a, b) => a.index - b.index);
   }
 
   /** The rows mounted with content, where they are in the order and on the screen. */

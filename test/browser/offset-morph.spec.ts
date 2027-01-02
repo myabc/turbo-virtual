@@ -17,6 +17,8 @@ declare global {
     /** Events of the lists since {@link watchEvents}: name, id of the host, and detail. */
     morphEvents: Array<[name: string, host: string, detail: unknown]>;
     morphLog: string[];
+    listens?: boolean;
+    listened?: boolean;
   }
 }
 
@@ -971,8 +973,11 @@ test.describe("requests of the old order are given up once the new one is in pla
         host.source = {
           load(request) {
             request.signal.addEventListener("abort", () => {
-              if (done) return;
+              // Not for the requests that setting the source and scrolling give up: only
+              // for the one that the new order retires.
+              if (done || !window.listens) return;
               done = true;
+              window.listened = true;
               run(host);
             });
             return http.load(request);
@@ -985,7 +990,11 @@ test.describe("requests of the old order are given up once the new one is in pla
       await expect.poll(async () => (await admin("state")).held).toBeGreaterThan(0);
       await admin("remove", { id: "row-9" });
       const next = await admin("state");
+      await page.evaluate(() => {
+        window.listens = true;
+      });
       await refresh();
+      await expect.poll(() => page.evaluate(() => window.listened)).toBe(true);
       await admin("release");
       if (what === "takes the list out") {
         await frames(page, 5);
