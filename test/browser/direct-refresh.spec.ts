@@ -1037,9 +1037,10 @@ test.describe("a reveal and a refresh() that is under way", () => {
       const revealed = host.reveal("row-900");
       let isSettled = false;
       void revealed.then(() => (isSettled = true));
-      while (lookups.length === 0) await frames(1);
-      await frames(3);
-      const during = { stale: host.stale };
+      // Not by a number of frames: the answer comes when the source has it.
+      while (!host.stale) await frames(1);
+      await frames(2);
+      const during = { isSettled };
       fail();
       const { status } = await refreshed;
       await frames(10);
@@ -1047,7 +1048,8 @@ test.describe("a reveal and a refresh() that is under way", () => {
     });
     expect(result).toEqual({
       wasStale: false,
-      during: { stale: true },
+      // It waits for as long as the refresh can still put the list right.
+      during: { isSettled: false },
       status: "failed",
       // Nothing is left that could say where the row is.
       isSettled: true,
