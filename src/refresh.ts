@@ -204,7 +204,8 @@ export class Refresh {
    * Not one that waits for a row to be let go of, or for `retry()`: that can be for ever.
    */
   get isUnderWay(): boolean {
-    if (this.#proposal) return this.#proposal.blocked === null;
+    // One that is looked at again once the host has stated its order is not waiting.
+    if (this.#proposal) return this.#proposal.blocked === null || this.#proposal.isSuspended;
     return this.#before !== null || this.#direct !== null;
   }
 
@@ -218,7 +219,7 @@ export class Refresh {
    * let go of, or until `retry()`. No page comes for the list as it is meanwhile.
    */
   get isBlocked(): boolean {
-    return this.#proposal !== null && this.#proposal.blocked !== null;
+    return this.#proposal !== null && !this.isUnderWay;
   }
 
   /**
@@ -226,7 +227,7 @@ export class Refresh {
    * looked up in it, so that nothing the list has can be gone by until they are.
    */
   get hasFailed(): boolean {
-    return this.#proposal?.blocked === "failed";
+    return this.#proposal?.blocked === "failed" && !this.#proposal.isSuspended;
   }
 
   /**

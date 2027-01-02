@@ -1323,6 +1323,43 @@ test.describe("an order whose rows are looked up as the host states an order aga
     });
     expect(result).toEqual({ waits: true, version: "c", stated: "c", refreshed: ["c"] });
   });
+
+  test("a reveal is taken up by an order that is looked at again as the host states it", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const pinned = host.querySelectorAll<HTMLElement>("[data-turbo-virtual-list] > [id]")[1]!;
+      pinned.setAttribute("data-turbo-virtual-pin", "");
+      let version = host.version!;
+      const load = async (request: Parameters<typeof server.load>[0]) => ({
+        ...(await server.load(request)),
+        version,
+      });
+      // A source that only loads pages: nobody can say where the pinned row is.
+      host.source = { load };
+      await frames(5);
+      const before = host.version;
+      version = "b";
+      host.setAttribute("version", "b");
+      await frames(5);
+      const waits = host.version === before && host.getAttribute("version") === "b";
+      // All in one turn: the same order again, a source that can say where rows are, and
+      // a reveal of a row that the list does not hold.
+      host.setAttribute("version", "b");
+      host.source = {
+        load,
+        locate: async (request) => ({ ...(await server.locate!(request)), version }),
+      };
+      const row = await host.reveal("row-900");
+      return { waits, version: host.version, found: row?.id ?? null };
+    });
+    expect(result).toEqual({ waits: true, version: "b", found: "row-900" });
+  });
 });
 
 test.describe("what showed the list to be out of date is asked again", () => {
