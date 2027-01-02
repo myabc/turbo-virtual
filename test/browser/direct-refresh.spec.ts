@@ -586,6 +586,8 @@ test.describe("the page that a refresh reads", () => {
         fail: [] as Array<() => void>,
         /** The offset of the nth load of all, whatever has been taken out of the log. */
         offsets: [] as number[],
+        /** Set by {@link openAll}: whatever is asked for from then on is not held. */
+        isOpen: false,
       };
       window.refreshLog = state.log;
       const source: PageSource = {
@@ -598,6 +600,7 @@ test.describe("the page that a refresh reads", () => {
           await new Promise<void>((resolve, reject) => {
             state.open[at] = resolve;
             state.fail[at] = () => reject(new Error("down"));
+            if (state.isOpen) resolve();
           });
           return http.load({ ...request, signal: new AbortController().signal });
         },
@@ -607,11 +610,20 @@ test.describe("the page that a refresh reads", () => {
       return state;
     });
     const log = () => control.evaluate((state) => [...state.log]);
-    return { ...fixture, control, log };
+    /**
+     * Lets every load through, and those that are yet to be asked for: a commit gives up
+     * what scrolling had asked for and asks again, at a time that is the browser's.
+     */
+    const openAll = () =>
+      control.evaluate((state) => {
+        state.isOpen = true;
+        for (const open of state.open) open();
+      });
+    return { ...fixture, control, log, openAll };
   }
 
   test("refresh takes over offset 440", async ({ page }) => {
-    const { list, control, log, row } = await openGated(page);
+    const { list, control, log, openAll, row } = await openGated(page);
     await control.evaluate((state) => state.log.splice(0));
     // Rows 441 to 460 and on: two pages are wanted, and neither comes.
     await list.evaluate((host) => {
@@ -643,9 +655,7 @@ test.describe("the page that a refresh reads", () => {
     await expect(row("row-441").locator(".t")).toHaveCount(0);
     expect(await results(page)).toEqual([null]);
 
-    await control.evaluate((state) => {
-      for (const open of state.open) open();
-    });
+    await openAll();
     await expect.poll(() => results(page)).toEqual(["committed"]);
     await expect(row("row-453").locator(".t")).toHaveText("cards row-453 rev 0");
     await expect(row("row-461").locator(".t")).toHaveText("cards row-461 rev 0");
@@ -655,7 +665,7 @@ test.describe("the page that a refresh reads", () => {
   test("is asked for by scrolling again, once a refresh has failed to read it", async ({
     page,
   }) => {
-    const { list, control, log, row } = await openGated(page);
+    const { list, control, log, openAll, row } = await openGated(page);
     await list.evaluate((host) => {
       host.scrollTop = 452 * 88;
     });
@@ -673,9 +683,7 @@ test.describe("the page that a refresh reads", () => {
     await frames(page, 5);
     expect(await loads()).toBe(2);
     expect(await events(page)).toEqual([["error", "list", { offset: 440, error: "Error: down" }]]);
-    await control.evaluate((state) => {
-      for (const open of state.open) open();
-    });
+    await openAll();
     await expect(row("row-453").locator(".t")).toHaveText("cards row-453 rev 0");
     expect(await eventNames(page)).toEqual(["error"]);
   });
