@@ -138,6 +138,8 @@ export class Refresh {
   #generation = 0;
   /** The call of `refresh()` that nothing has come of yet. The last refresh to start wins. */
   #direct: DirectCall | null = null;
+  /** The call that has a page reserved for its read. */
+  #reader: DirectCall | null = null;
   /** Whether the host is being changed, and the element has not acted on it yet. */
   #isBatchOpen = false;
   /** Whether `refresh()` was called since, so that these changes count for nothing. */
@@ -259,8 +261,9 @@ export class Refresh {
     if (isInBatch) this.#ignoresBatch = true;
     if (previous) this.#finish(previous, "superseded");
     // What a morph or a script had stated counts for nothing now, whichever call it is
-    // that goes on.
-    if (hadHost && !isInBatch && !signal.aborted) reflect();
+    // that goes on. Not what whoever was just told has stated since: that is a change of
+    // its own, later than this call, and the host is left to say it.
+    if (hadHost && !isInBatch && !this.#isBatchOpen && !signal.aborted) reflect();
     if (!this.#isLive(call)) return result;
     if (isInBatch) {
       // Not before the host is done changing.
@@ -437,6 +440,9 @@ export class Refresh {
       return;
     }
     previous?.abort.abort();
+    // Whoever was told of that can have called `refresh()` as well, which has had the host
+    // say again what the list has.
+    if (this.#generation !== generation) return;
     const proposal: Proposal = {
       ...host,
       call: null,
@@ -497,7 +503,11 @@ export class Refresh {
     proposal?.abort.abort();
     const wasPaused = pages.isPaused;
     if (wasPaused) pages.resume();
-    this.#wake();
+    // Not while another refresh takes over from this one: whoever waits then waits for it.
+    // Which one does is known only once the caller is done.
+    queueMicrotask(() => {
+      if (!this.isUnderWay) this.#wake();
+    });
     return wasPaused;
   }
 
@@ -510,7 +520,11 @@ export class Refresh {
     call.isSettled = true;
     if (this.#direct === call) this.#direct = null;
     call.resolve({ status });
-    if (call.offset !== null) this.#options.pages.release(call.offset);
+    // Only its own: a later call can have reserved the same page meanwhile.
+    if (call.offset !== null && this.#reader === call) {
+      this.#reader = null;
+      this.#options.pages.release(call.offset);
+    }
     if (status !== "committed") call.abort.abort();
   }
 
@@ -546,6 +560,7 @@ export class Refresh {
       call.offset = offset;
       // First, so that no render asks for it in between; then its request is given up.
       pages.reserve(offset);
+      this.#reader = call;
       // Whoever was told of that can have called `refresh()` again.
       if (!this.#isLive(call)) return;
       try {
@@ -630,6 +645,9 @@ export class Refresh {
       // It has to wait: pages and lookups of the order that is left would tell of another
       // version meanwhile. One that is taken over at once gives them up as it does.
       if (proposal.order !== pages.order) pages.pause();
+      // That gives requests up, and whoever hears of it can start a refresh that counts
+      // instead: what waits on that one is not this order's to end.
+      if (!this.#isCurrent(proposal)) return;
       if (result.status === "deferred") {
         proposal.blocked = proposal.hasFailed ? "failed" : "deferred";
         if (!proposal.hasFailed) {
@@ -796,7 +814,8 @@ export class Refresh {
       },
     );
     if (isCommitted) {
-      this.#wake();
+      // Unless a listener has begun the next refresh: whoever waits then waits for that.
+      if (!this.isUnderWay) this.#wake();
       // The rows in view are asked for again, whether or not anything has moved.
       if (!signal.aborted) window.render();
       // One for every order that is taken over, also when a listener has taken the list

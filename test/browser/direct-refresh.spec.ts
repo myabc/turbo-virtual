@@ -11,6 +11,9 @@ declare global {
     /** How calls of `refresh()` ended, in the order they were made; null until then. */
     refreshResults: Array<RefreshResult["status"] | null>;
     refreshLog: string[];
+    /** Whether a source of a test holds every page from now on. */
+    holdsLoads?: boolean;
+    inner?: Promise<RefreshResult>;
   }
 }
 
@@ -823,6 +826,164 @@ test.describe("what a listener does as a refresh gives way or ends", () => {
         ["refreshed", "list", { count, version: "b" }],
         ["refreshed", "list", { count: count + 1, version: "c" }],
       ]);
+  });
+
+  /**
+   * Pins row-2 and has the list's first lookup wait for ever, with `act` run as it is
+   * given up. Lookups after it are answered as `later` says.
+   */
+  const holdFirstLookup = (
+    list: Fixture["list"],
+    act: string,
+    later: "never" | "as the list is" = "never",
+  ) =>
+    list.evaluate(
+      (host: TurboVirtualListElement, [act, later]) => {
+        const server = host.source!;
+        // oxlint-disable-next-line no-implied-eval, typescript/no-implied-eval -- what the listener does is the test's to say
+        const run = new Function("host", act) as (host: TurboVirtualListElement) => void;
+        let isFirst = true;
+        let isAsked!: () => void;
+        Object.assign(window, { asked: new Promise<void>((resolve) => (isAsked = resolve)) });
+        document.getElementById("row-2")!.setAttribute("data-turbo-virtual-pin", "");
+        host.source = {
+          load: (request) => (window.holdsLoads ? new Promise(() => {}) : server.load(request)),
+          locate(request) {
+            if (isFirst) {
+              isFirst = false;
+              request.signal.addEventListener("abort", () => run(host), { once: true });
+              isAsked();
+              return new Promise(() => {});
+            }
+            if (later === "never") return new Promise(() => {});
+            // Of whatever version the host states by then, with the rows where they were.
+            return Promise.resolve({
+              count: Number(host.getAttribute("count")),
+              version: host.getAttribute("version")!,
+              positions: request.keys.map((key) => ({ key, index: Number(key.slice(4)) - 1 })),
+            });
+          },
+        };
+      },
+      [act, later] as const,
+    );
+
+  test("what a listener states as a refresh takes over from the host is not taken back", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const before = await committed(list);
+    await holdFirstLookup(list, `host.setAttribute("version", "c");`);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      // Waits to hear where the pinned row is in the order that is stated.
+      host.setAttribute("version", "b");
+      await (window as unknown as { asked: Promise<void> }).asked;
+      const refreshed = host.refresh();
+      const atOnce = host.getAttribute("version");
+      const { status } = await refreshed;
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+      return { status, atOnce, later: host.getAttribute("version"), has: host.version };
+    });
+    // The call gave way to what the listener stated, which is what the host still says.
+    expect(result).toEqual({ status: "superseded", atOnce: "c", later: "c", has: before.version });
+  });
+
+  test("a refresh called for as the host states another order is the one that counts", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const before = await committed(list);
+    await watchEvents(page);
+    await holdFirstLookup(
+      list,
+      `window.holdsLoads = true; window.inner = host.refresh();`,
+      "as the list is",
+    );
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      host.setAttribute("version", "b");
+      await (window as unknown as { asked: Promise<void> }).asked;
+      // Gives the lookup for b up, and whoever hears of that calls `refresh()`.
+      host.setAttribute("version", "c");
+      for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+      return { states: host.getAttribute("version"), has: host.version };
+    });
+    // Nothing comes of c: the call is later, and its page has yet to come.
+    expect(result).toEqual({ states: before.version, has: before.version });
+    expect(await eventNames(page)).toEqual([]);
+  });
+
+  test("a refresh called for as a page is given up is not ended with the order that waits", async ({
+    page,
+  }) => {
+    // Without lookup: an order that does not say where a pinned row is has to wait.
+    const { list } = await openList(page, { n: 2000, pageSize: 20, heightProfile: "uniform" });
+    const outcome = await list.evaluate(async (host: TurboVirtualListElement, pending) => {
+      const server = host.source!;
+      let isArmed = false;
+      let isHeld!: () => void;
+      const held = new Promise<void>((resolve) => (isHeld = resolve));
+      let revealed: Promise<HTMLElement | null> | null = null;
+      document.getElementById("row-2")!.setAttribute("data-turbo-virtual-pin", "");
+      host.source = {
+        load(request) {
+          if (!isArmed) return server.load(request);
+          request.signal.addEventListener(
+            "abort",
+            () => {
+              if (revealed) return;
+              void host.refresh();
+              // Nobody knows the row: the refresh that was just called for may bring it.
+              revealed = host.reveal("row-x");
+            },
+            { once: true },
+          );
+          isHeld();
+          return new Promise(() => {});
+        },
+      };
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+      isArmed = true;
+      host.scrollTop = 900 * 88;
+      await held;
+      host.setAttribute("version", "b");
+      for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+      if (!revealed) return "not called";
+      const late = new Promise<string>((resolve) => setTimeout(() => resolve(pending), 500));
+      return Promise.race([
+        (revealed as Promise<HTMLElement | null>).then((row) => row?.id ?? "null"),
+        late,
+      ]);
+    }, PENDING);
+    expect(outcome).toBe(PENDING);
+  });
+
+  test("a reveal that waits for a refresh waits for the one that takes over from it", async ({
+    page,
+  }) => {
+    // Without lookup: only a refresh can bring a row that the list has not seen.
+    const fixture = await openList(page, { kind: "thread", n: 20, pageSize: 20 });
+    const { admin, list } = fixture;
+    const { keys } = await admin("append");
+    const added = keys.at(-1)!;
+    const result = await list.evaluate(async (host: TurboVirtualListElement, added) => {
+      const server = host.source!;
+      const waiting: Array<() => void> = [];
+      let isOpen = false;
+      host.source = {
+        async load(request) {
+          if (!isOpen) await new Promise<void>((resolve) => waiting.push(resolve));
+          return server.load({ ...request, signal: new AbortController().signal });
+        },
+      };
+      const first = host.refresh();
+      const revealed = host.reveal(added);
+      const second = host.refresh();
+      isOpen = true;
+      for (const open of waiting) open();
+      const [a, b, row] = await Promise.all([first, second, revealed]);
+      return [a.status, b.status, row?.id ?? null];
+    }, added);
+    expect(result).toEqual(["superseded", "committed", added]);
   });
 
   test("the host states what was taken over before a request is given up, and tells of it once", async ({
