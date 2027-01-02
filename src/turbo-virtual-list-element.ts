@@ -273,8 +273,9 @@ export class TurboVirtualListElement extends HTMLElement {
     } else if (name === "count" || name === "version") {
       if (!this.#isReflecting) this.#refreshStarting();
     } else if (name === "locate") {
-      // Read at each lookup. An order that waited for rows to be found can go on now.
-      if (this.#running) this.#refresh.reconsider();
+      // Read at each lookup. An order that waited for rows to be found can go on now: once
+      // the host is done changing, so that it asks where the attribute says in the end.
+      queueMicrotask(() => this.#running && this.#refresh.reconsider());
     } else this.#queueUpdate();
   }
 

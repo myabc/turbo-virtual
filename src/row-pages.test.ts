@@ -909,6 +909,33 @@ describe("RowPages.locate that is tried again", () => {
     expect(onLocateError).not.toHaveBeenCalled();
   });
 
+  test("a lookup that is made again asks whoever looks rows up by then", async () => {
+    const { pages, source } = setup();
+    const later = vi.fn<NonNullable<PageSource["locate"]>>().mockResolvedValue(answer);
+    const first = vi.fn<NonNullable<PageSource["locate"]>>().mockImplementation(() => {
+      source.locate = later;
+      return Promise.reject(new Error("down"));
+    });
+    source.locate = first;
+    const result = await pages.locate(["row-5"], undefined, { target: target(), retries: 1 });
+    expect(result).toEqual({ status: "located", missing: [] });
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(later).toHaveBeenCalledTimes(1);
+  });
+
+  test("a lookup that would be made again with nobody left to ask is not made", async () => {
+    const { pages, source, onLocateError } = setup();
+    const first = vi.fn<NonNullable<PageSource["locate"]>>().mockImplementation(() => {
+      delete source.locate;
+      return Promise.reject(new Error("down"));
+    });
+    source.locate = first;
+    const result = await pages.locate(["row-5"], undefined, { target: target(), retries: 1 });
+    expect(result).toEqual({ status: "unsupported" });
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(onLocateError).not.toHaveBeenCalled();
+  });
+
   test("a lookup that fails again has failed, and is told of once", async () => {
     const { pages, source, onLocateError } = setup();
     const locate = vi.fn<NonNullable<PageSource["locate"]>>().mockRejectedValue(new Error("down"));

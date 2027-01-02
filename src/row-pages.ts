@@ -152,8 +152,9 @@ export class RowPages {
     );
     if (asked.length === 0) return { status: "located", missing: [] };
     const { source } = this.#options;
-    // Read once: it can be gone by the time it would be called again.
-    const locate = source.locate?.bind(source);
+    // Read for each try, and once in it: whoever looks rows up can be another by the time
+    // a lookup is made again, or nobody.
+    let locate = source.locate?.bind(source);
     if (!locate) return { status: "unsupported" };
 
     const run = this.#lookups.signal;
@@ -177,7 +178,11 @@ export class RowPages {
         const reason = inconsistencyOf(error);
         if (reason) return this.#contradicted(reason, asked);
         // An answer that is not well formed is no better the next time.
-        if (tries > 0 && !isAnswered) continue;
+        if (tries > 0 && !isAnswered) {
+          locate = source.locate?.bind(source);
+          if (!locate) return { status: "unsupported" };
+          continue;
+        }
         this.#options.onLocateError?.(asked, error);
         return { status: "failed", error };
       }

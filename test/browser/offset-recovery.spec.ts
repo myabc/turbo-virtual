@@ -383,3 +383,31 @@ test.describe("a reveal while no page comes for the list as it is", () => {
     expect(await results(page)).toEqual(["committed"]);
   });
 });
+
+test("where rows are looked up is read once the host is done changing", async ({ page }) => {
+  const fixture = await openList(page, cards);
+  const { admin, list, row } = fixture;
+  await goTo(page, "row-9000");
+  await row("row-9000").locator("input").fill("unsent");
+  await goTo(page, "row-300", 15);
+  await list.evaluate((host) => host.removeAttribute("locate"));
+  await admin("move", { from: 100, to: 6000 });
+  const { version } = await admin("state");
+  // Nobody can say where the draft's row is: the new order waits.
+  await list.evaluate((host, version) => host.setAttribute("version", version), version);
+  await frames(page);
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.version)).not.toBe(version);
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.searchParams.has("locate")) asked.push(url.pathname);
+  });
+  await list.evaluate((host) => {
+    host.setAttribute("locate", "/nowhere");
+    host.setAttribute("locate", "");
+  });
+  await expect.poll(() => committed(list)).toMatchObject({ version });
+  expect(asked.length).toBeGreaterThan(0);
+  expect(asked.every((path) => path === "/rows")).toBe(true);
+  await expect(row("row-9000").locator("input")).toHaveValue("unsent");
+});
