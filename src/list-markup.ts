@@ -162,6 +162,15 @@ export function validateRowMarkup(rows: readonly PageRow[]): void {
   }
 }
 
+/**
+ * Whether the HTML of a row is a form: its one element, after whatever white space and
+ * comments a source has before it. By the text, as it is asked of every row of every
+ * page, and so that no stretch of it can be read in two ways.
+ */
+export function isFormRow(html: string): boolean {
+  return /^\s*(?:<!--[\s\S]*?-->\s*)*<form[\s/>]/i.test(html);
+}
+
 /** What a host states of its list in its markup. */
 export interface InlineOrder {
   count: number;
