@@ -422,13 +422,18 @@ export class Refresh {
   reject(): void {
     // The host is being changed again: what it states now is for that change to tell, and
     // is not taken back here.
-    const isChanging = this.#isBatchOpen && !this.#ignoresBatch;
+    const wasChanging = this.#isBatchOpen && !this.#ignoresBatch;
     const before = this.#before;
     const ended = this.#proposal;
     const staged = this.#staged;
     this.#end(ended);
+    // Asked only now: ending the order gives its lookups up, and whoever hears of that
+    // can have the host state another, which is then the later of the two.
+    const isChanging = this.#isBatchOpen && !this.#ignoresBatch;
     if (!isChanging) this.#options.reflect();
-    else if (!this.#direct) {
+    // What was noted for a change that had begun before. One that has begun since has
+    // noted its own.
+    else if (wasChanging && !this.#direct) {
       this.#before ??= before;
       // The list element that has come with that change is not of the order that ends.
       if (staged !== ended?.list) this.#staged ??= staged;
@@ -808,6 +813,9 @@ export class Refresh {
         // The call has an answer to give: it could not find what must not be lost.
         if (call) this.#finish(call, "failed");
         if (!this.#isCurrent(proposal)) return;
+        // Whoever heard that the read of the call has ended can have the host state an
+        // order, which is not taken back.
+        if (this.#yields(proposal)) return;
         reflect();
         // Whoever waits for this refresh has nothing to wait for.
         this.#options.staleList.abandoned();

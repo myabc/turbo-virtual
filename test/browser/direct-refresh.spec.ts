@@ -2835,3 +2835,101 @@ test.describe("what a listener does as a refresh gives way or ends", () => {
     ]);
   });
 });
+
+test.describe("an order that ends or waits, and what the host states meanwhile", () => {
+  test("a host that cannot be read leaves what a listener states as the order before it ends", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const lookups: AbortSignal[] = [];
+      host.source = {
+        load: (request) => server.load(request),
+        locate(request) {
+          lookups.push(request.signal);
+          return new Promise(() => {});
+        },
+      };
+      await frames(5);
+      // Another order, which waits to hear where a pinned row is.
+      host
+        .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+        .setAttribute("data-turbo-virtual-pin", "");
+      const count = host.getAttribute("count")!;
+      host.setAttribute("version", "b");
+      while (lookups.length === 0) await frames(1);
+      let heard = 0;
+      // Whoever hears that the lookup is given up states an order of their own.
+      lookups.at(-1)!.addEventListener(
+        "abort",
+        () => {
+          heard++;
+          host.setAttribute("count", count);
+          host.setAttribute("version", "later");
+        },
+        { once: true },
+      );
+      host.setAttribute("count", "many");
+      await frames(3);
+      return {
+        heard,
+        count: host.getAttribute("count") === count,
+        version: host.getAttribute("version"),
+      };
+    });
+    // Not put back to what the list has: that order is still to be acted on.
+    expect(result).toEqual({ heard: 1, count: true, version: "later" });
+  });
+
+  test("a refresh() that could not find its pinned row leaves what a listener states as its read ends", async ({
+    page,
+  }) => {
+    const { list, admin } = await openList(page, cards);
+    // The row that is pinned below: no page near the reader has it after this.
+    await admin("move", { from: 1, to: 6000 });
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const reads: AbortSignal[] = [];
+      let lookups = 0;
+      host.source = {
+        load(request) {
+          reads.push(request.signal);
+          return server.load(request);
+        },
+        locate() {
+          lookups++;
+          // The call's lookups fail; whatever is asked after them is not answered.
+          if (lookups <= 2) return Promise.reject(new Error("no lookup"));
+          return new Promise(() => {});
+        },
+      };
+      await frames(5);
+      host
+        .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+        .setAttribute("data-turbo-virtual-pin", "");
+      const before = reads.length;
+      const call = host.refresh();
+      let heard = 0;
+      // Whoever hears that the read of the call has ended states an order of their own.
+      reads[before]!.addEventListener(
+        "abort",
+        () => {
+          heard++;
+          host.setAttribute("version", "later");
+        },
+        { once: true },
+      );
+      const { status } = await call;
+      await frames(3);
+      return { status, heard, version: host.getAttribute("version") };
+    });
+    expect(result).toEqual({ status: "failed", heard: 1, version: "later" });
+  });
+});
