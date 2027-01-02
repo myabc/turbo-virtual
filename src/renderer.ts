@@ -16,7 +16,10 @@ export interface RenderResult {
   rows: ReadonlyMap<string, HTMLElement>;
   /** Keys that were mounted before this render and no longer are. */
   removed: string[];
-  /** Indexes where a row with content has taken the place of a placeholder nobody knew the row of. */
+  /**
+   * Indexes where a row with content has taken the place of a placeholder: one that nobody
+   * knew the row of, or one whose row was known and had no content yet.
+   */
   identified: number[];
 }
 
@@ -153,11 +156,14 @@ export class Renderer {
       const { key } = item;
       const content = key === undefined ? undefined : html(key);
       let row = mounted.get(identityOf(item));
+      let isFilled = vacated.has(item.index);
       if (row && key !== undefined && content !== undefined) {
         if (this.isPlaceholder(row)) {
           if (cursor === row) cursor = row.nextElementSibling;
           row.remove();
           row = undefined;
+          // Named before its content came, as by a page that a change to the row overtook.
+          isFilled = true;
         } else if (!isHeld(key) && mayUpdate(row)) {
           const updated = this.#update(row, content);
           if (cursor === row) cursor = updated;
@@ -167,7 +173,7 @@ export class Renderer {
           this.#html.set(row, row.outerHTML);
         }
       }
-      if (!row && content !== undefined && vacated.has(item.index)) identified.push(item.index);
+      if (!row && content !== undefined && isFilled) identified.push(item.index);
       row ??= content === undefined ? this.#buildPlaceholder(item) : this.#build(content);
       // By its update, or as a custom element that has just been built.
       if (signal.aborted) return null;

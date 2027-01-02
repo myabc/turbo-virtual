@@ -93,6 +93,41 @@ test("pending position becomes an ID at the same pixel", async ({ page }) => {
   expect(named!.offset).toBeCloseTo(INTO, 0);
 });
 
+test("a row that is named before it has content keeps the reader as far into it", async ({
+  page,
+}) => {
+  const { admin, list, row } = await openList(page, options);
+  let asked = 0;
+  let release = () => {};
+  await page.route(
+    (url) => url.pathname === "/rows" && url.searchParams.get("offset") === "440",
+    async (route) => {
+      // The first is held by the server, the one after it here.
+      if (++asked === 2) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      await route.continue();
+    },
+  );
+  await park(page, admin);
+  // Changed while its page is on the way: the page tells where it is, and its HTML is
+  // asked for again.
+  await list.evaluate((host: TurboVirtualListElement, key) => host.invalidate(key), ROW);
+  await admin("release");
+  await expect.poll(async () => (await hostPlace(page))?.key).toBe(ROW);
+  await expect.poll(() => asked).toBe(2);
+  expect((await read(page, INDEX)).isPlaceholder).toBe(true);
+  expect((await hostPlace(page))!.offset).toBeCloseTo(INTO, 0);
+
+  release();
+  await expect(row(ROW).locator(".t")).toBeAttached();
+  await expectPlace(page, ROW, INTO);
+  expect((await row(ROW).boundingBox())!.height).toBe(320);
+  expect(await furthestFrom(page, INTO)).toBeLessThanOrEqual(1);
+});
+
 test("rows above that change with it move the reader by all they change", async ({ page }) => {
   // The rows before it in its page are 48, 88 and 320 px in turn; it is 320 px itself.
   const { admin, row } = await openList(page, { ...options, heightProfile: "variable", tall: 0 });

@@ -147,8 +147,8 @@ export class ReaderPosition {
     const last = this.#last;
     return (
       last !== null &&
-      last.key === undefined &&
-      last.index === index &&
+      // In that placeholder, whether or not its row has a name by now.
+      (last.key === undefined ? last.index : this.#options.indexOf(last.key)) === index &&
       !this.#lastAtEdge &&
       this.#pending === null &&
       // One that waits to learn where its row is leaves the reader where they are.
