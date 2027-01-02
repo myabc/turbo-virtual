@@ -233,15 +233,7 @@ export class TurboVirtualListElement extends HTMLElement {
     // Not even that where its rows could not be looked up, until `retry()` asks again.
     if (refresh.hasFailed) return none();
     if (refresh.isBlocked && !(isKnown && pages.holds(key))) return none();
-    // Where the row is, for a reveal that has to find out. In a list that is out of date
-    // nothing is asked for it: it is told so at once, and asked again when the list is
-    // refreshed, or is found to be up to date after all.
-    const ask = (signal: AbortSignal): Promise<RevealLookup> => {
-      if (pages.isStale) return Promise.resolve("stale");
-      if (pages.order.indexOf(key) !== undefined) return Promise.resolve("found");
-      if (!pages.canLocate) return Promise.resolve("missing");
-      return this.#lookUp(key, signal);
-    };
+    const ask = this.#askFor(key);
     if (pages.isStale) {
       // Out of date, and something is under way that can put it right: the reveal waits
       // for that. Nobody is moved to where a row is said to be meanwhile, known or not.
@@ -265,6 +257,21 @@ export class TurboVirtualListElement extends HTMLElement {
       });
     }
     return position.reveal(key, options, ask);
+  }
+
+  /**
+   * Where the row is, for a reveal that has to find out. In a list that is out of date
+   * nothing is asked for it: it is told so at once, and asked again when the list is
+   * refreshed, or is found to be up to date after all.
+   */
+  #askFor(key: string): (signal: AbortSignal) => Promise<RevealLookup> {
+    return (signal) => {
+      const pages = this.#pages;
+      if (pages.isStale) return Promise.resolve("stale");
+      if (pages.order.indexOf(key) !== undefined) return Promise.resolve("found");
+      if (!pages.canLocate) return Promise.resolve("missing");
+      return this.#lookUp(key, signal);
+    };
   }
 
   /** Asks the source where a row is, for a reveal of it. */
@@ -624,6 +631,8 @@ export class TurboVirtualListElement extends HTMLElement {
       onChecked: (missing = []) => {
         // Said to be gone by the very answer that shows the list to be up to date.
         this.#dropUnplaced(missing);
+        // A reveal of such a row has its answer: it is not asked for once more.
+        if (missing.length > 0) this.#position.endReveal(missing);
         this.#position.lookUpAgain();
         this.#position.settleHopeless();
       },

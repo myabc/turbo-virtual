@@ -337,6 +337,17 @@ export class ReaderPosition {
   }
 
   /**
+   * Ends the reveal that is under way, and nothing else: not a place that the reader is
+   * being brought back to.
+   *
+   * @param keys - Only a reveal of one of these rows, when given.
+   */
+  endReveal(keys?: readonly string[]): void {
+    const reveal = this.#reveal;
+    if (reveal && (!keys || keys.includes(reveal.key))) this.release();
+  }
+
+  /**
    * Has a reveal that waited to learn where its row is go on, now that the order knows.
    * Does nothing for any other.
    */

@@ -415,6 +415,25 @@ describe("a reveal of a row that the list has not seen", () => {
     expect(await second).toBeNull();
   });
 
+  test("ends for a row that the source says is gone, and leaves a restore alone", async () => {
+    const { reader, scroller } = setup();
+    const { look, settle } = lookup();
+    const revealed = reader.reveal("z", {}, look);
+    settle[0]!("stale");
+    await turn();
+    reader.endReveal(["y"]);
+    expect(reader.awaitingKey).toBe("z");
+    reader.endReveal(["y", "z"]);
+    expect(await revealed).toBeNull();
+    // Nothing of a place that the reader is brought back to.
+    reader.restore({ key: "a", offset: 0 });
+    scroller.stopSeeking.mockClear();
+    reader.endReveal();
+    reader.endReveal(["a"]);
+    expect(reader.isSeeking).toBe(true);
+    expect(scroller.stopSeeking).not.toHaveBeenCalled();
+  });
+
   test("a reader who scrolls ends it", async () => {
     const { reader, scroller } = setup();
     const { look, signals, settle } = lookup();
