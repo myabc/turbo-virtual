@@ -41,6 +41,14 @@ interface List {
   lookupFailures: number;
   /** Height of a banner above the list, in px; 0 for none. */
   banner: number;
+  /**
+   * Whether pages may be kept by the browser for an hour, with a validator of their
+   * content. Else nothing is kept, as a test expects that needs the server asked.
+   */
+  cacheable: boolean;
+  /** Pages asked for with a validator, and of those the ones that still held. */
+  conditional: number;
+  unchanged: number;
 }
 
 const lists = new Map<string, List>();
@@ -63,6 +71,9 @@ function createList(kind: Kind, count = KINDS[kind].count, prefix = ""): List {
     heldLookups: [],
     lookupFailures: 0,
     banner: 0,
+    cacheable: false,
+    conditional: 0,
+    unchanged: 0,
   };
 }
 
@@ -357,6 +368,9 @@ export interface AdminReply {
   /** Lookups asked for since the list was made, and those built and waiting. */
   lookups: number;
   heldLookups: number;
+  /** Pages asked for with a validator, and of those the ones that had not changed. */
+  conditional: number;
+  unchanged: number;
   html?: string;
 }
 
@@ -440,6 +454,9 @@ function admin(params: URLSearchParams): AdminReply {
     case "faillookups":
       list.lookupFailures = number("count");
       break;
+    case "cacheable":
+      list.cacheable = true;
+      break;
     case "hold":
       list.holding = true;
       break;
@@ -467,6 +484,8 @@ function admin(params: URLSearchParams): AdminReply {
     held: list.held.length,
     lookups: list.lookups,
     heldLookups: list.heldLookups.length,
+    conditional: list.conditional,
+    unchanged: list.unchanged,
     html,
   };
 }
@@ -510,7 +529,7 @@ ${entries.join("\n")}
 }
 
 /** Answers a page of rows, built now even when sending is delayed or held. */
-function rows(params: URLSearchParams, response: ServerResponse): void {
+function rows(params: URLSearchParams, request: IncomingMessage, response: ServerResponse): void {
   if (params.has("locate")) return locate(params, response);
   const list = listFor(params.get("s") ?? "default", kindOf(params));
   const q = params.get("q") ?? "";
@@ -542,9 +561,23 @@ ${rowsHtml(list, offset, limit, shapeOf(params), q)}
 </template></turbo-virtual-list>`;
   }
 
+  const headers: Record<string, string> = {};
+  if (list.cacheable && status === 200) {
+    // Fresh for an hour: only a client that asks each time hears of a row that has changed.
+    const etag = `"${createHash("sha1").update(body).digest("hex")}"`;
+    headers["Cache-Control"] = "private, max-age=3600";
+    headers["ETag"] = etag;
+    const known = request.headers["if-none-match"];
+    if (known !== undefined) list.conditional++;
+    if (known === etag) {
+      list.unchanged++;
+      status = 304;
+      body = "";
+    }
+  }
   const respond = () => {
     // The client may have aborted while the response waited.
-    if (!response.destroyed) send(response, status, body, "text/html");
+    if (!response.destroyed) send(response, status, body, "text/html", headers);
   };
   if (list.holding) list.held.push(respond);
   else if (list.delay) setTimeout(respond, list.delay);
@@ -629,7 +662,7 @@ async function handle(request: IncomingMessage, response: ServerResponse): Promi
     case "/submit":
       return submit(params, response);
     case "/rows":
-      return rows(params, response);
+      return rows(params, request, response);
     case "/locate":
       return locate(params, response);
     case "/admin":

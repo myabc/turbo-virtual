@@ -584,11 +584,14 @@ test.describe("the page that a refresh reads", () => {
         /** Lets the nth load of all through, with the page as the server has it then. */
         open: [] as Array<() => void>,
         fail: [] as Array<() => void>,
+        /** The offset of the nth load of all, whatever has been taken out of the log. */
+        offsets: [] as number[],
       };
       window.refreshLog = state.log;
       const source: PageSource = {
         async load(request) {
           const at = state.open.length;
+          state.offsets[at] = request.offset;
           state.log.push(`load ${request.offset}`);
           request.signal.addEventListener("abort", () => state.log.push(`abort ${request.offset}`));
           // Whether or not it is still wanted: this source does not heed the signal.
@@ -629,10 +632,13 @@ test.describe("the page that a refresh reads", () => {
       "load 440",
     ]);
     // The page that was given up comes all the same, and counts for nothing.
-    await control.evaluate((state) => {
-      const at = state.log.filter((line) => line.startsWith("load")).indexOf("load 440");
+    const opened = await control.evaluate((state) => {
+      // The first of the two for that page: the one that scrolling asked for.
+      const at = state.offsets.indexOf(440);
       state.open[at]!();
+      return [at, state.offsets.lastIndexOf(440)];
     });
+    expect(opened[0]).toBeLessThan(opened[1]!);
     await frames(page, 5);
     await expect(row("row-441").locator(".t")).toHaveCount(0);
     expect(await results(page)).toEqual([null]);

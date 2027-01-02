@@ -469,3 +469,36 @@ test.describe("a custom source obeys the same page contract", () => {
     await expect(page.locator("#row-501")).toHaveAttribute("data-index", "500");
   });
 });
+
+test("a page that the browser has kept is checked with the server each time it is asked for", async ({
+  page,
+}) => {
+  const fixture = await openList(page, { n: 2000, pageSize: 20, heightProfile: "uniform" });
+  const { admin, list, row } = fixture;
+  // Kept for an hour from here on, each with a validator of its content.
+  await admin("cacheable");
+  await list.evaluate((host) => {
+    host.scrollTop = 500 * 88;
+  });
+  await expect(row("row-505").locator(".t")).toHaveText("cards row-505 rev 0");
+  await list.evaluate((host) => {
+    host.scrollTop = 1000 * 88;
+  });
+  await expect(row("row-1005").locator(".t")).toHaveText("cards row-1005 rev 0");
+  const before = await admin("state");
+
+  // Neither changes the order, so nothing but the server can tell.
+  await admin("bump", { id: "row-505" });
+  await admin("bump", { id: "row-1005" });
+  expect(
+    await list.evaluate(async (host: TurboVirtualListElement) => (await host.refresh()).status),
+  ).toBe("committed");
+  await expect(row("row-1005").locator(".t")).toHaveText("cards row-1005 rev 1");
+  await list.evaluate((host) => {
+    host.scrollTop = 500 * 88;
+  });
+  await expect(row("row-505").locator(".t")).toHaveText("cards row-505 rev 1");
+  const after = await admin("state");
+  // Asked with what the browser had kept, and answered anew where that no longer held.
+  expect(after.conditional).toBeGreaterThan(before.conditional);
+});
