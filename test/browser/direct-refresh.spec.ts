@@ -2361,6 +2361,51 @@ test.describe("what showed the list to be out of date is asked again", () => {
     });
   }
 
+  test("and a reveal that was on its way ends when that has taken too long, and moves nobody meanwhile", async ({
+    page,
+  }) => {
+    // Time still passes by itself; this allows skipping ahead.
+    await page.clock.install();
+    const fixture = await openList(page, { ...cards, recover: true });
+    const { list } = fixture;
+    const during = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      // The page that the row is on, by how often it was asked for.
+      const asked: number[] = [];
+      host.source = {
+        async load(request) {
+          if (request.offset !== 880) return server.load(request);
+          asked.push(request.offset);
+          // First under another version, by which the list is out of date. Asked again
+          // as what showed that, it does not answer.
+          if (asked.length > 1) return new Promise(() => {});
+          return { ...(await server.load(request)), version: "another" };
+        },
+        locate: (request) => server.locate!(request),
+      };
+      await frames(5);
+      window.refreshLog = [];
+      void (async () => {
+        const row = await host.reveal("row-900");
+        window.refreshLog.push(row?.id ?? "null");
+      })();
+      while (!host.stale) await frames(1);
+      // The page is refreshed, and states the order that the list has.
+      while (asked.length < 2) await frames(1);
+      await frames(5);
+      const top = host.scrollTop;
+      await frames(20);
+      return { log: [...window.refreshLog], isMoved: host.scrollTop !== top, stale: host.stale };
+    });
+    expect(during).toEqual({ log: [], isMoved: false, stale: true });
+    await page.clock.runFor(10_000);
+    await expect.poll(() => page.evaluate(() => window.refreshLog)).toEqual(["null"]);
+    expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(true);
+  });
+
   test("not of another source, when it was the host that stated what cannot be", async ({
     page,
   }) => {

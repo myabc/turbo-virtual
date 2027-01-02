@@ -585,7 +585,7 @@ export class TurboVirtualListElement extends HTMLElement {
         if (signal.aborted) return;
         // The time is up for whatever reveal the stale list kept waiting, also one that is
         // on its way to a row: a refresh that is still under way moves nobody for it.
-        if (isOverdue && this.#pages.isStale) this.#position.release();
+        if (isOverdue && this.#pages.isStale) this.#position.endReveal();
         else if (isOverdue) this.#position.endWait();
         else this.#position.settleHopeless();
       },
@@ -612,7 +612,18 @@ export class TurboVirtualListElement extends HTMLElement {
       // Out of date as it was when it was taken out, from the first render on.
       stale: resumed?.stale,
       onChange: () => this.#window.render(),
-      onStale: (reason) => staleList.found({ reason }),
+      onStale: (reason) => {
+        // A reveal that is on its way goes by an order that is in doubt now: it waits,
+        // as one that is called for in a stale list does, and moves nobody meanwhile.
+        const key = this.#position.revealKey;
+        if (key !== null) this.#position.holdReveal(this.#askFor(key));
+        staleList.found({ reason });
+        // Once whoever was told is done: without anything that can put the list right,
+        // there is nothing for the reveal to wait for.
+        queueMicrotask(() => {
+          if (!signal.aborted) this.#position.settleHopeless();
+        });
+      },
       onError: (offset, error) => reportLoadError(this, { offset, error }),
       onLocateError: (keys, error) => reportLocateError(this, { keys, error }),
       // A reveal that waited to hear whether the list is up to date goes on, or ends.

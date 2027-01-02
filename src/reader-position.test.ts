@@ -415,6 +415,56 @@ describe("a reveal of a row that the list has not seen", () => {
     expect(await second).toBeNull();
   });
 
+  test("that is on its way waits once the list is out of date, and asks again then", async () => {
+    const { reader, keys, rowWindow } = setup();
+    const { look, settle } = lookup();
+    keys.push("z");
+    const revealed = reader.reveal("z", {});
+    expect(reader.isSeeking).toBe(true);
+    // Where the row is said to be is in doubt: nobody is moved to it meanwhile.
+    reader.holdReveal(look);
+    expect(reader.isSeeking).toBe(false);
+    expect(reader.awaitingKey).toBe("z");
+    expect(rowWindow.cancelScroll).toHaveBeenCalledOnce();
+    // The list is found to be up to date: the row is asked for, and the reveal goes on.
+    reader.lookUpAgain();
+    expect(look).toHaveBeenCalledOnce();
+    settle[0]!("found");
+    await turn();
+    expect(reader.isSeeking).toBe(true);
+    expect(reader.awaitingKey).toBeNull();
+    reader.release();
+    expect(await revealed).toBeNull();
+  });
+
+  test("that is on its way and waits for a stale list ends when that has taken too long", async () => {
+    const { reader, keys } = setup();
+    const { look } = lookup();
+    keys.push("z");
+    const revealed = reader.reveal("z", {});
+    reader.holdReveal(look);
+    reader.endWait();
+    expect(await revealed).toBeNull();
+  });
+
+  test("a reveal that waits is not held once more, and one that has ended is not held", async () => {
+    const { reader, rowWindow } = setup();
+    const { look, settle } = lookup();
+    const other = lookup();
+    void reader.reveal("z", {}, look);
+    reader.holdReveal(other.look);
+    settle[0]!("stale");
+    await turn();
+    reader.lookUpAgain();
+    // By what it was called with: it had not come to seek anything.
+    expect(look).toHaveBeenCalledTimes(2);
+    expect(other.look).not.toHaveBeenCalled();
+    reader.release();
+    reader.holdReveal(other.look);
+    expect(reader.awaitingKey).toBeNull();
+    expect(rowWindow.cancelScroll).not.toHaveBeenCalled();
+  });
+
   test("ends for a row that the source says is gone, and leaves a restore alone", async () => {
     const { reader, scroller } = setup();
     const { look, settle } = lookup();

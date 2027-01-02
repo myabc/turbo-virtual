@@ -337,6 +337,25 @@ export class ReaderPosition {
   }
 
   /**
+   * Has a reveal that is on its way to its row wait: the list is out of date, and where
+   * the row is said to be is in doubt. Nobody is moved for it until the list is put
+   * right, or found to be up to date, and the row is asked for again. Does nothing for a
+   * reveal that waits already, or has ended.
+   *
+   * @param ask - Finds out where the row is, when the reveal is told to look again.
+   */
+  holdReveal(ask: (signal: AbortSignal) => Promise<RevealLookup>): void {
+    const reveal = this.#reveal;
+    if (!reveal || reveal.isAwaiting) return;
+    reveal.isAwaiting = true;
+    reveal.isLookedUp = true;
+    reveal.waitsForList = true;
+    reveal.ask = ask;
+    if (this.#pending) this.#window.cancelScroll();
+    this.#pending = null;
+  }
+
+  /**
    * Ends the reveal that is under way, and nothing else: not a place that the reader is
    * being brought back to.
    *
