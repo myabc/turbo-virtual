@@ -101,6 +101,10 @@ export class TurboVirtualListElement extends HTMLElement {
   #anchorsEnd = false;
   /** The list element that a morph has brought since the host was last acted on. */
   #brought: Element | null = null;
+  /** The `src` that the host had when that came: the source that its rows are of. */
+  #broughtFor: string | null = null;
+  /** Whether `locate` has changed since the host was last acted on. */
+  #isLocateChanged = false;
   /** Whether the list starts for another `src` without rows that came along for it. */
   #startsWithoutSlice = false;
   /** Whether the element itself is writing `count` and `version`, which proposes nothing. */
@@ -280,8 +284,10 @@ export class TurboVirtualListElement extends HTMLElement {
       if (!this.#isReflecting) this.#refreshStarting();
     } else if (name === "locate") {
       // Read at each lookup. An order that waited for rows to be found can go on now: once
-      // the host is done changing, so that it asks where the attribute says in the end.
-      queueMicrotask(() => this.#running && this.#refresh.reconsider());
+      // the host is done changing and has been acted on, so that it asks where the
+      // attribute says in the end, and nothing of a list or an order that ends with it.
+      this.#isLocateChanged = true;
+      this.#queueUpdate();
     } else this.#queueUpdate();
   }
 
@@ -313,8 +319,13 @@ export class TurboVirtualListElement extends HTMLElement {
       const restart = !this.#running || replaced || !isSameList;
       const isMorphed = this.#isMorphed;
       this.#isMorphed = false;
-      const brought = this.#brought;
+      // Rows came for the `src` that their markup named. A script can have set another
+      // since, in the same turn: they are not that list's.
+      const brought = this.getAttribute("src") === this.#broughtFor ? this.#brought : null;
       this.#brought = null;
+      this.#broughtFor = null;
+      const isLocateChanged = this.#isLocateChanged;
+      this.#isLocateChanged = false;
       this.#updateQueued = false;
       if (!this.#connected) return;
       // Another `src` is another list, which opens afresh in any case.
@@ -353,6 +364,7 @@ export class TurboVirtualListElement extends HTMLElement {
         if (!proposed) refresh.reject();
         return;
       }
+      if (isLocateChanged) refresh.reconsider();
       this.#window.render();
     });
   }
@@ -569,6 +581,7 @@ export class TurboVirtualListElement extends HTMLElement {
         this.#warnOfForms(next.children);
         // Nothing of it counts until the order that came with it does.
         this.#brought = next;
+        this.#broughtFor = this.getAttribute("src");
         this.#refresh.receive(next);
       },
     });
@@ -863,10 +876,10 @@ export class TurboVirtualListElement extends HTMLElement {
       [...list.children].some(
         (row) => renderer.isPlaceholder(row) || row.hasAttribute("data-index"),
       );
-    const startsWithoutSlice = this.#startsWithoutSlice;
-    this.#startsWithoutSlice = false;
-    const inline = isRendered || startsWithoutSlice ? null : readInline(this, list);
+    const inline = isRendered || this.#startsWithoutSlice ? null : readInline(this, list);
     const attributes = this.#readAttributes();
+    // Only now: a host that cannot be read yet is tried again, for the same list.
+    this.#startsWithoutSlice = false;
     const kept: PageRow[] = [];
     if (isRendered) {
       for (const row of list.children) {

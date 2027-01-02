@@ -200,6 +200,96 @@ test("a src changed by a script takes no rows from a morph that came before", as
   expect(requests.every((url) => url.searchParams.has("other"))).toBe(true);
 });
 
+test("a src changed by a script right after a morph takes no rows from that morph", async ({
+  page,
+}) => {
+  const { admin, list, refresh, row } = await openList(page);
+  const { html } = await admin("bump", { id: "row-2" });
+  const requests: URL[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/rows" && !url.searchParams.has("locate")) requests.push(url);
+  });
+  await list.evaluate((host) => {
+    // In the turn of the morph, before the list has acted on what that brought: the rows
+    // came for the source that the markup named, which is not the one that is set here.
+    const change = () => host.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+    document.addEventListener("turbo:morph", change, { once: true });
+  });
+  await refresh();
+  await expect(list).toHaveAttribute("src", /other=1/);
+  await expect(row("row-2").locator(".t")).toHaveText(/cards row-\d+ rev \d+/.exec(html!)![0]);
+  expect(requests.some((url) => url.searchParams.get("offset") === "0")).toBe(true);
+  expect(requests.every((url) => url.searchParams.has("other"))).toBe(true);
+});
+
+test("a src and an endpoint changed together ask the new endpoint nothing of the old list", async ({
+  page,
+}) => {
+  // Without lookup at first: an order that does not say where a pinned row is waits.
+  const { list } = await open(page, { n: 2000, pageSize: 20 });
+  const lookups: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.searchParams.has("locate")) lookups.push(url.searchParams.getAll("locate").join());
+  });
+  const version = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const { version } = host;
+    document.getElementById("row-2")!.setAttribute("data-turbo-virtual-pin", "");
+    host.setAttribute("version", "b");
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    // The endpoint first, as a morph can bring the attributes in any order.
+    host.setAttribute("locate", "");
+    host.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+    host.setAttribute("version", version!);
+    return version;
+  });
+  await expect(list).toHaveJSProperty("version", version);
+  await expectRealRows(page);
+  // The rows of the list that was are not the new source's to find.
+  expect(lookups).toEqual([]);
+});
+
+test("an endpoint and an order stated together are asked of once, for the order that is stated", async ({
+  page,
+}) => {
+  const { list } = await open(page, { n: 2000, pageSize: 20 });
+  const lookups: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.searchParams.has("locate")) lookups.push(url.searchParams.getAll("locate").join());
+  });
+  await list.evaluate(async (host: TurboVirtualListElement) => {
+    document.getElementById("row-2")!.setAttribute("data-turbo-virtual-pin", "");
+    host.setAttribute("version", "b");
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    host.setAttribute("locate", "");
+    host.setAttribute("version", "c");
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+  });
+  await expect.poll(() => lookups).toEqual(["row-2"]);
+});
+
+test("a list that could not start for another src starts without the old offset once it can", async ({
+  page,
+}) => {
+  const { admin, list } = await openList(page, { n: 100 });
+  const { version } = await admin("reset", { n: 10 });
+  await list.evaluate((host, version) => {
+    host.setAttribute("offset", "80");
+    host.setAttribute("count", "10");
+    host.setAttribute("version", version);
+    // No selector: the list that the new source names cannot start.
+    host.setAttribute("pin", "[");
+    host.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+  }, version);
+  await expect.poll(() => consoleErrors.length).toBe(1);
+  await list.evaluate((host) => host.removeAttribute("pin"));
+  await expect(list).toHaveJSProperty("count", 10);
+  await expectRealRows(page);
+  expect(consoleErrors).toHaveLength(1);
+});
+
 test("a src changed by a script does not read the offset of the markup that came first", async ({
   page,
 }) => {
