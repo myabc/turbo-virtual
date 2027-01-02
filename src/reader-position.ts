@@ -429,6 +429,9 @@ export class ReaderPosition {
   /** Remembers the field of `event` for as long as the browser may still scroll to it. */
   #noteEdit(event: Event): void {
     if (!(event.target instanceof Element)) return;
+    // Only where the browser does that. Anywhere else, scrolling that nothing else
+    // explains is the reader's, also right after they have typed.
+    if (!isGecko(event.target.ownerDocument.defaultView ?? window)) return;
     const isCounting = this.#editFrames > 0;
     this.#edited = event.target;
     this.#editFrames = EDIT_FRAMES;
@@ -582,4 +585,10 @@ export class ReaderPosition {
     }
     reveal.resolve(row);
   }
+}
+
+/** Whether the browser is Firefox, or another that is built on its engine. */
+function isGecko(view: Window): boolean {
+  // Every other engine says "like Gecko", without the build that follows the name here.
+  return /\bGecko\/\d/.test(view.navigator.userAgent);
 }

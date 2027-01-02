@@ -379,6 +379,39 @@ test("a reveal made as the reader types is not ended by the browser showing the 
   await expect(page.locator("#row-9000 input")).toHaveValue("unsent");
 });
 
+test("a reader who scrolls right after typing ends a reveal, where the browser does not scroll by itself", async ({
+  page,
+  browserName,
+}) => {
+  // Firefox does: there, scrolling in the frames after an edit is taken for the browser's.
+  test.skip(browserName === "firefox");
+  const { admin, list } = await openList(page, cards);
+  expect(await reveal(page, "row-300")).toBe("row-300");
+  await admin("holdlookups");
+  await page.evaluate(() => {
+    window.reveals = {};
+    const host = document.getElementById("list") as TurboVirtualListElement;
+    host.addEventListener(
+      "input",
+      () => {
+        void (async () => {
+          window.reveals["row-9000"] = (await host.reveal("row-9000"))?.id ?? null;
+        })();
+        // With nothing but scrolling to tell it by, and the field still in view.
+        requestAnimationFrame(() => {
+          host.scrollTop += 17;
+        });
+      },
+      { once: true },
+    );
+  });
+  await page.locator("#row-300 input").fill("unsent");
+  await expect.poll(() => outcome(page, "row-9000")).toBeNull();
+  await expect(page.locator("#row-300 input")).toBeInViewport();
+  await admin("releaselookups");
+  expect(await list.evaluate((host) => host.scrollTop)).toBeLessThan(40_000);
+});
+
 test("a source that does not heed the signal cannot move a reveal that has ended", async ({
   page,
 }) => {
