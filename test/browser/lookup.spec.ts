@@ -346,7 +346,6 @@ test.describe("what a lookup may answer", () => {
     "a row twice": answer(hit("row-1", 1) + hit("row-1", 1) + hit("row-2", 2)),
     "a row left out": answer(hit("row-1", 1)),
     "a row that was not asked for": answer(hits(["row-1", "row-2", "row-3"])),
-    "two rows at one index": answer(hit("row-1", 5) + hit("row-2", 5)),
     "another element among the entries": answer(`${hits(["row-1", "row-2"])}<li id="row-3"></li>`),
     "text among the entries": answer(`${hits(["row-1", "row-2"])} and more`),
     "an entry inside another": answer(`<div>${hit("row-1", 1)}</div>${hit("row-2", 2)}`),
@@ -362,6 +361,17 @@ test.describe("what a lookup may answer", () => {
       expect(error).toMatchObject({ name: "TypeError", isMarked: false });
     });
   }
+
+  test("not two rows at one index, which is an answer that contradicts itself", async ({
+    page,
+  }) => {
+    const { error, locations } = await locate(page, { locate: "", keys: ["row-1", "row-2"] }, () =>
+      answer(hit("row-1", 5) + hit("row-2", 5)),
+    );
+    expect(locations).toBeUndefined();
+    // Each entry is well formed: as for chunks that do not fit each other, the list is stale.
+    expect(error).toMatchObject({ isMarked: true, reason: "rows" });
+  });
 
   test("not an answer without content, nor a failure", async ({ page }) => {
     const empty = await locate(page, { locate: "", keys: ["row-1"] }, () => ({ status: 204 }));

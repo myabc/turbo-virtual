@@ -596,10 +596,16 @@ export class Refresh {
     }
     let order: SparseOrder | null;
     try {
-      order = pages.stage(page.count, page.version, page.rows, page.offset);
+      // One version names one list: pages that state it with different counts cannot all
+      // be right, and the last of them is no better than those before it.
+      const differs = passed.some(
+        (earlier) => earlier.version === page.version && earlier.count !== page.count,
+      );
+      if (differs) pages.dispute("rows");
+      order = differs ? null : pages.stage(page.count, page.version, page.rows, page.offset);
       // Of the same list as the page at the end: a row that they hold is not gone.
       for (const earlier of passed) {
-        if (earlier.version !== page.version || earlier.count !== page.count) continue;
+        if (earlier.version !== page.version) continue;
         order?.learn(earlier.rows.map(({ key }, at) => ({ key, index: earlier.offset + at })));
       }
     } catch (error) {

@@ -892,6 +892,27 @@ describe("RowPages.locate of a row that is known", () => {
   });
 });
 
+describe("RowPages.locate of two rows", () => {
+  test("an answer that has both at one index contradicts itself, and makes the list stale", async () => {
+    const { pages, source, arrive, onStale, onLocateError } = setup();
+    await arrive(0, page(0));
+    source.locate = vi.fn<NonNullable<PageSource["locate"]>>().mockResolvedValue({
+      count: COUNT,
+      version: "v7",
+      positions: [
+        { key: "row-700", index: 699 },
+        { key: "row-701", index: 699 },
+      ],
+    });
+    const result = await pages.locate(["row-700", "row-701"]);
+    expect(result).toEqual({ status: "inconsistent", reason: "rows" });
+    expect(pages.order.indexOf("row-700")).toBeUndefined();
+    expect(pages.isStale).toBe(true);
+    expect(onStale).toHaveBeenCalledExactlyOnceWith("rows");
+    expect(onLocateError).not.toHaveBeenCalled();
+  });
+});
+
 describe("RowPages.locate that is tried again", () => {
   const answer = { count: 900, version: "v8", positions: [{ key: "row-5", index: 700 }] };
   const target = () => ({ order: new SparseOrder(900), version: "v8" });

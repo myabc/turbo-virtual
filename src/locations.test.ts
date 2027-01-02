@@ -74,16 +74,17 @@ describe("validateLocations", () => {
       ],
     ],
     ["a key left out", [{ key: "a", index: 1 }]],
-    [
-      "two keys at one index",
-      [
-        { key: "a", index: 1 },
-        { key: "b", index: 1 },
-      ],
-    ],
     ["a malformed last entry", [{ key: "a", index: 1 }, { key: "b" }]],
   ])("refuses %s", (_, positions) => {
     expect(() => validateLocations(answer(positions), ["a", "b"])).toThrow(TypeError);
+  });
+
+  test("two keys at one index are an answer that contradicts itself", () => {
+    const positions = [
+      { key: "a", index: 1 },
+      { key: "b", index: 1 },
+    ];
+    expect(() => validateLocations(answer(positions), ["a", "b"])).toThrow(InconsistentLookupError);
   });
 
   test("a hit in an empty list cannot be", () => {
@@ -224,13 +225,6 @@ describe("a batch teaches all positions or none", () => {
       ],
     ],
     [
-      "two keys at one index",
-      [
-        { key: "a", index: 1 },
-        { key: "b", index: 1 },
-      ],
-    ],
-    [
       "an entry that is hit and miss",
       [
         { key: "a", index: 1 },
@@ -251,6 +245,22 @@ describe("a batch teaches all positions or none", () => {
     expect(onLocateError).toHaveBeenCalledOnce();
     expect(onLocateError.mock.calls[0]![0]).toEqual(["a", "b"]);
     expect(onStale).not.toHaveBeenCalled();
+  });
+
+  test("an answer with two keys at one index makes the list stale, and teaches nothing", async () => {
+    const { pages, locateKeys, onLocateError, onStale } = setup(() =>
+      Promise.resolve(
+        answer([
+          { key: "a", index: 1 },
+          { key: "b", index: 1 },
+        ]),
+      ),
+    );
+    expect(await locateKeys(["a", "b"])).toEqual({ status: "inconsistent", reason: "rows" });
+    expect(pages.order.at(1)).toBeUndefined();
+    expect(pages.known).toBe(0);
+    expect(onStale.mock.calls).toEqual([["rows"]]);
+    expect(onLocateError).not.toHaveBeenCalled();
   });
 
   test.each([

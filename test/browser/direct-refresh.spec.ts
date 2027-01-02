@@ -716,6 +716,50 @@ test("a refresh that follows the end over to another page keeps what the first p
   await expect(fixture.row(keys.at(-1)!)).toBeVisible();
 });
 
+test("a refresh whose pages state one version with two counts takes nothing over", async ({
+  page,
+}) => {
+  const fixture = await openList(page, { kind: "thread", n: 20, pageSize: 20 });
+  const { admin, list } = fixture;
+  const before = await committed(list);
+  const pinned = await list.evaluate((host) => {
+    const rows = host.querySelectorAll("[data-turbo-virtual-list] > [id]");
+    const last = rows[rows.length - 1]!;
+    last.setAttribute("data-turbo-virtual-pin", "");
+    return last.id;
+  });
+  await admin("append");
+  await watchEvents(page);
+  const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const server = host.source!;
+    let reads = 0;
+    let version = "";
+    host.source = {
+      async load(request) {
+        const first = await server.load(request);
+        // Each is a page as a page has to be. The first has 21 rows under its version,
+        // and those after it have none under the same.
+        if (++reads === 1) return first;
+        version = first.version;
+        return { count: 0, version, offset: request.offset, rows: [] };
+      },
+      // And a lookup that goes by the last of them: no row is in a list of none.
+      locate: ({ keys }) =>
+        Promise.resolve({
+          count: 0,
+          version,
+          positions: keys.map((key) => ({ key, missing: true as const })),
+        }),
+    };
+    const { status } = await host.refresh();
+    return { status, reads, stale: host.stale };
+  });
+  expect(result).toEqual({ status: "failed", reads: 3, stale: true });
+  expect(await eventNames(page)).toEqual(["stale"]);
+  expect(await committed(list)).toEqual(before);
+  await expect(fixture.row(pinned)).toBeAttached();
+});
+
 test.describe("what a listener does as a refresh gives way or ends", () => {
   const PENDING = "pending";
 

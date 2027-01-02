@@ -129,7 +129,9 @@ export function validateLocations(
     if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0 || index >= count) {
       throw new TypeError(`Row "${key}" needs an index in a list of ${count}, or to be missing`);
     }
-    if (taken.has(index)) throw new TypeError(`Two rows are at the index ${index}`);
+    // Each entry is as it has to be, and the two cannot both be so: as for the parts of
+    // an answer that do not fit each other, the list that answered is not the one asked.
+    if (taken.has(index)) throw new InconsistentLookupError("rows");
     taken.add(index);
   }
   if (seen.size !== wanted.size) throw new TypeError("A lookup has to answer for every row");
