@@ -279,6 +279,39 @@ describe("a reveal of a row that the list has not seen", () => {
     expect(await revealed).toBeNull();
   });
 
+  test("gives way to a list that took the scroller as the reveal before it ended", async () => {
+    const { reader, scroller, onRevealEnd } = setup();
+    const first = lookup();
+    const second = lookup();
+    const before = reader.reveal("y", {}, first.look);
+    // Whoever hears that it has ended has another list of the scroller reveal a row.
+    onRevealEnd.mockImplementationOnce(() => {
+      scroller.claim++;
+    });
+    scroller.startSeeking.mockClear();
+    const revealed = reader.reveal("z", {}, second.look);
+    expect(await before).toBeNull();
+    expect(await revealed).toBeNull();
+    expect(second.look).not.toHaveBeenCalled();
+    expect(scroller.startSeeking).not.toHaveBeenCalled();
+    expect(reader.revealKey).toBeNull();
+  });
+
+  test("does not begin in a list that was taken out as the reveal before it ended", async () => {
+    const { reader, scroller, onRevealEnd, stop } = setup();
+    const first = lookup();
+    const second = lookup();
+    const before = reader.reveal("y", {}, first.look);
+    onRevealEnd.mockImplementationOnce(() => stop.abort());
+    scroller.startSeeking.mockClear();
+    const revealed = reader.reveal("z", {}, second.look);
+    expect(await before).toBeNull();
+    expect(await revealed).toBeNull();
+    expect(second.look).not.toHaveBeenCalled();
+    expect(scroller.startSeeking).not.toHaveBeenCalled();
+    expect(reader.revealKey).toBeNull();
+  });
+
   test("whose row is still looked up for the first time is not ended for the time that a refresh has taken", async () => {
     const { reader } = setup();
     const { look } = lookup();

@@ -255,10 +255,13 @@ export class ReaderPosition {
     // That can render, and the application then take the list out.
     if (this.#options.signal.aborted) return Promise.resolve(null);
     const call = ++this.#calls;
+    const { claim } = this.#scroller;
     this.release();
     // Whoever heard that the reveal before has ended can have called for another, which is
-    // the later of the two.
-    if (call !== this.#calls) return Promise.resolve(null);
+    // the later of the two: here, or in another list of the scroller, which has taken it.
+    if (call !== this.#calls || claim !== this.#scroller.claim) return Promise.resolve(null);
+    // Or can have taken the list out, and nothing begins in one that has ended.
+    if (this.#options.signal.aborted) return Promise.resolve(null);
     const { align = "start", focus = false } = options;
     // The executor runs at once, so the reveal is under way from here on.
     const reveal: Reveal = {
