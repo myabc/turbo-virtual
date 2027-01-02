@@ -25,11 +25,18 @@ async function loadOrder(): Promise<boolean | null> {
   // calls it heeds the later one, in whatever order their answers come.
   const { status } = await list.refresh();
   if (status === "superseded") return null;
-  if (status !== "committed") return false;
-  // The element looks after its rows only. With Turbo, the morph brings the new count.
-  document.getElementById("count")!.textContent = list.count.toLocaleString("en-US");
-  return true;
+  return status === "committed";
 }
+
+// The element looks after its rows only. With Turbo, the morph brings the new count. By
+// the event and not by the call: an order that could not be taken over at first is taken
+// over by `retry()`, long after the call that brought it has answered.
+document.addEventListener("turbo-virtual:refreshed", (event) => {
+  const list = event.target as TurboVirtualListElement;
+  if (list.id !== "list") return;
+  document.getElementById("count")!.textContent = list.count.toLocaleString("en-US");
+  document.getElementById("change-status")!.textContent = "";
+});
 
 setBringList(async () => (await loadOrder()) === true);
 

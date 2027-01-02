@@ -10,6 +10,9 @@ export function startStale(): void {
   // refresh can bring the same `count` and `version`, the list turns up to date only
   // later, with a page of rows, and this would leave the bar in view until then.
   document.addEventListener("turbo:render", update);
+  // The list can take a new order over after the render that brought it, once it has
+  // looked up a row that it keeps. It says so with this event.
+  document.addEventListener("turbo-virtual:refreshed", update);
 
   setBringList(refresh);
 
