@@ -109,6 +109,23 @@ export class RowPages {
    * and `owed` when it has failed, for `retry()` to have it asked once more.
    */
   #check: "none" | "due" | "active" | "owed" = "none";
+  /**
+   * Goes up whenever asking again begins or ends: whoever has told a listener in between
+   * knows by it whether the asking that they would end is still the one they began with.
+   */
+  #checkId = 0;
+  /**
+   * Who holds the asking again back: each a refresh that reads the list anew, for as long
+   * as it does. Nothing is asked again while there is one.
+   */
+  readonly #holders = new Set<object>();
+  /**
+   * Those of {@link #holders} that were reading when a contradiction came: stating the
+   * order that is held again is then no answer to it.
+   */
+  readonly #overtaken = new WeakSet<object>();
+  /** Whether the run that the list is of has ended: nothing is asked again from then on. */
+  #isClosed = false;
   /** The offsets of the pages that are asked again, and have not answered. */
   readonly #checkPages = new Set<number>();
   /** Ends the lookup that is made again; null when none is. */
@@ -141,10 +158,15 @@ export class RowPages {
       source,
       pageSize,
       onPage: (offset, page, excluded) => {
+        const check = this.#checkId;
         const fits = this.commitPage(page, excluded);
+        // Whoever was told that the list is stale can have begun to ask again, of another
+        // source: that asking is not what this page has an answer to.
+        const isSame = this.#checkId === check;
         // A page that is not asked again and does not fit ends the asking all the same.
         const isChecked =
-          this.#pageChecked(offset, fits ? "fits" : "contradicts") || (!fits && this.#refute());
+          isSame &&
+          (this.#pageChecked(offset, fits ? "fits" : "contradicts") || (!fits && this.#refute()));
         // Last, so that nobody acts on the rows before it is known whether they fit.
         options.onChange();
         if (isChecked) options.onChecked?.();
@@ -392,7 +414,7 @@ export class RowPages {
     this.#refused.clear();
     // Whatever was asked again was asked before this order was stated. Its lookup is
     // given up with the rest, by the caller.
-    this.#endCheck(detached);
+    detached.push(...this.#endCheck());
     if (!isSame) {
       detached.push(this.#lookups);
       this.#lookups = new AbortController();
@@ -412,7 +434,11 @@ export class RowPages {
     // answer can show the list to be up to date.
     if (this.#isStale) {
       const kind = this.#dispute?.kind ?? "host";
-      if (kind !== "host") this.#check = "due";
+      // Not for a call that was reading when the source showed once more that the list
+      // is not as it is held: what it brings can be from before. Only a refresh that
+      // has begun since is another one.
+      const isOvertaken = [...this.#holders].some((holder) => this.#overtaken.has(holder));
+      if (kind !== "host" && !isOvertaken) this.#check = "due";
       else if (origin === "host") this.#settleDispute();
     }
     return detached;
@@ -536,7 +562,7 @@ export class RowPages {
       if (!(error instanceof OrderConflict)) throw error;
       // Also for a list that is known to be out of date: the same thing said twice is no
       // more of a new order than it was the first time. Only another version is.
-      this.#reportStale("rows", () => this.#disputeOf(origin, offset, positions));
+      this.#contradict("rows", () => this.#disputeOf(origin, offset, positions));
       return null;
     }
     return this.#order;
@@ -556,20 +582,48 @@ export class RowPages {
     this.#paused = { promise, resolve };
     // What was asked again is given up with the rest, and is asked once more should the
     // list stay as it is.
-    this.holdChecks();
+    this.#giveUpCheck();
     this.#loader.reset();
     this.#retireLookups();
   }
 
   /**
-   * Gives up asking again for what is in dispute, for a refresh that is about to read
-   * the list anew: what it brings comes first. Asked once more by
-   * {@link RowPages.startChecks}, should the list stay as it is.
+   * Holds back asking again for what is in dispute, for a refresh that reads the list
+   * anew: what it brings comes first. What is asked by now is given up, and nothing is
+   * asked, by {@link RowPages.startChecks} or after `retry()`, until `holder` has
+   * {@link RowPages.releaseChecks let go} and nobody else holds.
+   *
+   * @param holder - Whoever reads: what lets go again.
    */
-  holdChecks(): void {
+  holdChecks(holder: object): void {
+    this.#holders.add(holder);
+    // Another asking from here on, also where none was under way: a contradiction that
+    // whoever holds has just been told of came before it, and is what it answers.
+    this.#checkId++;
+    this.#giveUpCheck();
+  }
+
+  /**
+   * Ends {@link RowPages.holdChecks} for `holder`. Nothing is asked here: the caller has
+   * {@link RowPages.startChecks} do that, once everything else is in place.
+   */
+  releaseChecks(holder: object): void {
+    this.#holders.delete(holder);
+  }
+
+  /** Gives up what is asked again by now. It is due once more. */
+  #giveUpCheck(): void {
     if (this.#check !== "active") return;
-    this.#endCheck();
-    this.#check = "due";
+    abortAll(this.#endCheck("due"));
+  }
+
+  /**
+   * Call as the run ends that the list is of, before anything of it is let go: the source
+   * is not asked again for what is in dispute, by whatever is resumed or let go of on the
+   * way. What was to be asked stays so, for {@link RowPages.staleness} to hand on.
+   */
+  close(): void {
+    this.#isClosed = true;
   }
 
   /** Has the source asked again after {@link RowPages.pause}. The caller renders. */
@@ -585,9 +639,16 @@ export class RowPages {
    * be under the version that it names, by what is held of that.
    *
    * @param offset - Of the page that `refresh()` asked for, when that is what brought it.
+   * @param positions - Where that page says its rows are. What is known to be otherwise
+   * is kept, for the answer that is asked again to be held against.
    */
-  dispute(reason: StaleDetail["reason"], origin: OrderOrigin = "host", offset = 0): void {
-    this.#reportStale(reason, () => this.#disputeOf(origin, offset, []));
+  dispute(
+    reason: StaleDetail["reason"],
+    origin: OrderOrigin = "host",
+    offset = 0,
+    positions: readonly RowLocation[] = [],
+  ): void {
+    this.#contradict(reason, () => this.#disputeOf(origin, offset, positions));
   }
 
   /**
@@ -596,6 +657,7 @@ export class RowPages {
    * known when the list went stale, shows the list to be up to date. One that contradicts
    * again leaves the list stale, for another refresh; one that fails can be asked for
    * with `retry()`. No other page can stand in for it, nor a request from before.
+   * Nothing is asked while a refresh {@link RowPages.holdChecks holds} it back.
    *
    * Pages are asked for as any page is, so that a row that is invalidated meanwhile, a
    * refresh that reads the page, and whoever ends the requests of the list all count for
@@ -603,8 +665,10 @@ export class RowPages {
    */
   startChecks(): void {
     const dispute = this.#dispute;
-    if (this.#check !== "due" || this.#paused || !dispute || dispute.kind === "host") return;
+    if (this.#check !== "due" || this.#paused || this.#holders.size > 0 || this.#isClosed) return;
+    if (!dispute || dispute.kind === "host") return;
     this.#check = "active";
+    this.#checkId++;
     if (dispute.kind === "lookup") {
       void this.#checkByLookup(dispute.keys);
       return;
@@ -614,13 +678,18 @@ export class RowPages {
     // was in dispute can be the count, which only the source can state again.
     const first = this.pageOf(dispute.offset);
     const end = Math.min(dispute.offset + Math.max(1, dispute.limit), this.#order.size);
+    const given: AbortController[] = [];
     for (let offset = first; offset === first || offset < end; offset += this.#pageSize) {
       this.#checkPages.add(offset);
       this.#refused.delete(offset);
-      // Nothing that was asked before counts.
-      this.#loader.supersede(offset);
+      // Nothing that was asked before counts: not a request that is on its way, nor one
+      // that has failed, which would leave the page out until `retry()`.
+      const request = this.#loader.detach(offset);
+      if (request) given.push(request);
+      this.#loader.forget(offset);
     }
     this.want(this.#wanted);
+    abortAll(given);
   }
 
   /** Takes note of a page that has come or failed, and answers whether that ends a check. */
@@ -632,8 +701,7 @@ export class RowPages {
       this.#settleDispute();
       return true;
     }
-    this.#endCheck();
-    if (outcome === "failed") this.#check = "owed";
+    abortAll(this.#endCheck(outcome === "failed" ? "owed" : "none"));
     return true;
   }
 
@@ -645,7 +713,7 @@ export class RowPages {
     if (result.status === "located") this.#settleDispute();
     // Again what cannot be: only another refresh helps. Anything else can be asked again,
     // also nobody being there to ask for now.
-    else this.#check = result.status === "inconsistent" ? "none" : "owed";
+    else abortAll(this.#endCheck(result.status === "inconsistent" ? "none" : "owed"));
     this.#options.onChecked?.(result.status === "located" ? result.missing : []);
     this.#options.onChange();
   }
@@ -653,30 +721,38 @@ export class RowPages {
   /**
    * Gives up the asking again that is under way. What is in dispute stays so.
    *
-   * @param detached - Takes the controller of a lookup, for the caller to abort once all
-   * else is in place. Without it the lookup is given up here.
+   * @param next - How far the asking has come from here on.
+   * @returns The controllers of what was asked: requests for pages, and a lookup. None of
+   * them is delivered any more. The caller aborts them once everything else is in place,
+   * as whoever listens can call back in.
    */
-  #endCheck(detached?: AbortController[]): void {
-    const pages = [...this.#checkPages];
+  #endCheck(next: "none" | "due" | "owed" = "none"): AbortController[] {
+    const given: AbortController[] = [];
+    for (const offset of this.#checkPages) {
+      const request = this.#loader.detach(offset);
+      if (request) given.push(request);
+    }
     this.#checkPages.clear();
-    const lookup = this.#checkLookup;
+    if (this.#checkLookup) given.push(this.#checkLookup);
     this.#checkLookup = null;
-    this.#check = "none";
-    for (const offset of pages) this.#loader.supersede(offset);
-    if (detached && lookup) detached.push(lookup);
-    else lookup?.abort();
+    this.#check = next;
+    this.#checkId++;
+    return given;
   }
 
   /**
    * Ends the asking again for an answer that does not fit the order and is not the one
    * asked again: whatever that one says, the source has shown once more that the list is
-   * not as it is held. Only another refresh helps.
+   * not as it is held. Only another refresh helps: also where the asking was held back, or
+   * had failed, so that it is not made after all, by `retry()` either.
    *
-   * @returns Whether a check was under way.
+   * @returns Whether anything was still to be asked.
    */
   #refute(): boolean {
-    if (!this.#isStale || this.#check !== "active") return false;
-    this.#endCheck();
+    if (!this.#isStale) return false;
+    for (const holder of this.#holders) this.#overtaken.add(holder);
+    if (this.#check === "none") return false;
+    abortAll(this.#endCheck());
     return true;
   }
 
@@ -738,12 +814,6 @@ export class RowPages {
     for (const key of keys) this.#cache.evicted(key);
   }
 
-  /** Keeps all HTML for display, but requests it again when wanted. */
-  #markStale(): void {
-    this.#cache.markAllStale();
-    this.#forgetRequests();
-  }
-
   /** Gives up the lookups that are under way: their answers count for nothing. */
   #retireLookups(): void {
     const lookups = this.#lookups;
@@ -768,17 +838,26 @@ export class RowPages {
     keys: readonly string[],
     positions: readonly RowLocation[] = [],
   ): LookupResult {
-    this.#reportStale(reason, () => ({
+    // Also the lookup that is itself the asking again, which then has no more to say.
+    this.#contradict(reason, () => ({
       kind: "lookup",
       keys,
       known: this.#contradictedBy(positions),
     }));
-    // Also the lookup that is itself the asking again, which then has no more to say.
-    if (this.#refute()) {
-      this.#options.onChecked?.();
-      this.#options.onChange();
-    }
     return { status: "inconsistent", reason };
+  }
+
+  /**
+   * Takes the list to be out of date by something that cannot be true of it as it is
+   * held, and ends whatever was to be asked again: that has no more to say. Not an asking
+   * that whoever was told of this has begun since, of another source.
+   */
+  #contradict(reason: StaleDetail["reason"], dispute: () => Dispute): void {
+    const check = this.#checkId;
+    this.#reportStale(reason, dispute);
+    if (this.#checkId !== check || !this.#refute()) return;
+    this.#options.onChecked?.();
+    this.#options.onChange();
   }
 
   /**
@@ -787,14 +866,20 @@ export class RowPages {
    */
   sourceChanged(): void {
     const isDisputed = this.#isStale && this.#dispute !== null && this.#dispute.kind !== "host";
-    this.#endCheck();
-    this.#retireLookups();
-    this.#markStale();
+    // All that was under way is taken off first and given up last. Whoever hears of that
+    // can bring yet another source: what is asked of it is then not among what is given
+    // up here.
+    const given = this.#endCheck(isDisputed ? "due" : "none");
+    const lookups = this.#lookups;
+    this.#lookups = new AbortController();
+    this.#cache.markAllStale();
+    given.push(...this.#loader.detachAll());
+    this.#refused.clear();
     // What a page or a lookup had wrong is for the new source to answer. Not what the
     // host stated: that is as wrong as it was.
-    if (!isDisputed) return;
-    this.#check = "due";
-    this.startChecks();
+    if (isDisputed) this.startChecks();
+    lookups.abort();
+    abortAll(given);
   }
 
   /**
@@ -843,7 +928,7 @@ export class RowPages {
 
   /** Aborts all requests, for pages and for positions, and forgets what earlier answers lacked. */
   reset(): void {
-    this.#endCheck();
+    abortAll(this.#endCheck());
     this.#forgetRequests();
     this.#retireLookups();
   }
@@ -879,10 +964,11 @@ export class RowPages {
 
   /** The list is up to date as far as anyone knows: nothing is in dispute. */
   #settleDispute(): void {
-    this.#endCheck();
+    const given = this.#endCheck();
     this.#dispute = null;
     this.#isStale = false;
     this.#isReported = false;
+    abortAll(given);
   }
 
   /**
@@ -912,6 +998,11 @@ function ended(signal: AbortSignal): Promise<never> {
     if (signal.aborted) end();
     else signal.addEventListener("abort", end, { once: true });
   });
+}
+
+/** Aborts what was given up, once its owner has everything else in place. */
+function abortAll(controllers: readonly AbortController[]): void {
+  for (const controller of controllers) controller.abort();
 }
 
 function knownOf(dispute: Dispute): readonly KnownPosition[] {

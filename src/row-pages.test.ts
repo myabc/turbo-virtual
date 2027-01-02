@@ -878,6 +878,340 @@ describe("RowPages check that something else gets in the way of", () => {
     return all;
   };
 
+  test("a check that is held back is not made until whoever holds it lets go", async () => {
+    const { pages, requests } = await checking();
+    const holder = {};
+    pages.holdChecks(holder);
+    const asked = requests.length;
+    pages.startChecks();
+    pages.retry();
+    expect(requests).toHaveLength(asked);
+    pages.releaseChecks(holder);
+    pages.startChecks();
+    expect(requests.slice(asked).map(({ offset }) => offset)).toEqual([20]);
+  });
+
+  test("a check that two hold back is made when both have let go", async () => {
+    const { pages, requests } = await checking();
+    const [first, second] = [{}, {}];
+    pages.holdChecks(first);
+    pages.holdChecks(second);
+    const asked = requests.length;
+    pages.releaseChecks(first);
+    pages.startChecks();
+    expect(requests).toHaveLength(asked);
+    // Letting go twice counts once.
+    pages.releaseChecks(first);
+    pages.startChecks();
+    expect(requests).toHaveLength(asked);
+    pages.releaseChecks(second);
+    pages.startChecks();
+    expect(requests).toHaveLength(asked + 1);
+  });
+
+  test("a check that failed is asked for with retry() once nobody holds it back", async () => {
+    const { pages, requests, answers, arrive, settled } = setup();
+    await arrive(20, page(20, { version: "v8" }));
+    restate(pages);
+    answers.push(new Error("no page"));
+    pages.startChecks();
+    await settled();
+    expect(pages.staleness?.isOwed).toBe(true);
+    const holder = {};
+    pages.holdChecks(holder);
+    const asked = requests.length;
+    pages.retry();
+    expect(requests).toHaveLength(asked);
+    pages.releaseChecks(holder);
+    pages.startChecks();
+    expect(requests.slice(asked).map(({ offset }) => offset)).toEqual([20]);
+  });
+
+  test("a page that contradicts while a check is held back leaves nothing to ask", async () => {
+    const { pages, requests, arrive, onChecked } = await checking();
+    const holder = {};
+    pages.holdChecks(holder);
+    // For the reader, who scrolls on while a refresh reads.
+    await arrive(40, page(40, { version: "v8" }));
+    expect(onChecked).toHaveBeenCalledOnce();
+    pages.releaseChecks(holder);
+    const asked = requests.length;
+    pages.startChecks();
+    pages.retry();
+    // The source has shown once more that the list is not as it is held.
+    expect(requests).toHaveLength(asked);
+    expect(pages.isStale).toBe(true);
+    expect(pages.staleness?.isOwed).toBe(false);
+  });
+
+  test("a call that read while a page contradicted does not have the check made by stating the same order", async () => {
+    const { pages, requests, arrive } = await checking();
+    const reading = {};
+    pages.holdChecks(reading);
+    // For the reader, who scrolls on while the call reads: its answer can be from before.
+    await arrive(40, page(40, { version: "v8" }));
+    restate(pages, "direct");
+    pages.releaseChecks(reading);
+    const asked = requests.length;
+    pages.startChecks();
+    expect(requests).toHaveLength(asked);
+    expect(pages.isStale).toBe(true);
+    // A call that began after it is another refresh, which has the page asked again.
+    const later = {};
+    pages.holdChecks(later);
+    restate(pages, "direct");
+    pages.releaseChecks(later);
+    pages.startChecks();
+    expect(requests.slice(asked).map(({ offset }) => offset)).toContain(20);
+  });
+
+  test("a call made as the list is told to be stale has the check made by stating the same order", async () => {
+    const { pages, requests, arrive, onStale } = setup();
+    const call = {};
+    // Whoever hears that the list is out of date calls `refresh()` for it.
+    onStale.mockImplementationOnce(() => pages.holdChecks(call));
+    await arrive(20, page(20, { version: "v8" }));
+    const asked = requests.length;
+    restate(pages, "direct");
+    pages.releaseChecks(call);
+    pages.startChecks();
+    // The contradiction is what the call answers: it was not reading when that came.
+    expect(requests.slice(asked).map(({ offset }) => offset)).toContain(20);
+  });
+
+  test("what a refresh brings that cannot be leaves nothing to ask of a check held back", async () => {
+    const { pages, requests } = await checking();
+    const holder = {};
+    pages.holdChecks(holder);
+    // The same version with another count, say.
+    pages.dispute("rows", "direct", 0);
+    pages.releaseChecks(holder);
+    const asked = requests.length;
+    pages.startChecks();
+    expect(requests).toHaveLength(asked);
+    expect(pages.staleness?.isOwed).toBe(false);
+  });
+
+  test("a page that contradicts after a check has failed leaves nothing for retry()", async () => {
+    const { pages, answers, arrive, settled } = setup();
+    await arrive(20, page(20, { version: "v8" }));
+    restate(pages);
+    answers.push(new Error("no page"));
+    pages.startChecks();
+    await settled();
+    expect(pages.staleness?.isOwed).toBe(true);
+    await arrive(40, page(40, { version: "v8" }));
+    expect(pages.staleness?.isOwed).toBe(false);
+    pages.retry();
+    expect(pages.staleness?.isOwed).toBe(false);
+  });
+
+  test("a check asks for a page that had failed for the reader", async () => {
+    const { pages, requests, arrive } = setup();
+    await arrive(20, page(20, { version: "v8" }));
+    const holder = {};
+    pages.holdChecks(holder);
+    restate(pages);
+    // While a refresh reads elsewhere, the reader's request for the page fails.
+    await arrive(20, new Error("no page"));
+    pages.releaseChecks(holder);
+    const asked = requests.length;
+    pages.startChecks();
+    // Not left out as a page that has failed is: nobody may call `retry()`.
+    expect(requests.slice(asked).map(({ offset }) => offset)).toEqual([20]);
+  });
+
+  test("nothing is asked again once the list is closed", async () => {
+    const { pages, requests } = await checking();
+    const holder = {};
+    pages.holdChecks(holder);
+    // Another order waits for a lookup as the element is taken out.
+    pages.pause();
+    pages.close();
+    const asked = requests.length;
+    pages.resume();
+    pages.releaseChecks(holder);
+    pages.startChecks();
+    expect(requests).toHaveLength(asked);
+    // Still to be asked, by the run that takes the list up again.
+    expect(pages.staleness?.isOwed).toBe(true);
+  });
+
+  test("what a refresh brings that cannot be is held against what was known where it says", async () => {
+    const { pages, arrive } = setup();
+    await arrive(0, page(0));
+    // A page of `refresh()` that has a row twice, under the version that is held.
+    pages.dispute("rows", "direct", 0, [
+      { key: "row-2", index: 0 },
+      { key: "row-2", index: 1 },
+    ]);
+    // Kept, whatever is pruned: an answer is to agree with it before the list is up to date.
+    expect(pages.staleness?.dispute).toEqual({
+      kind: "page",
+      offset: 0,
+      limit: PAGE_SIZE,
+      known: [
+        { key: "row-2", index: 1 },
+        { key: "row-1", index: 0 },
+      ],
+    });
+  });
+
+  test("a check that is held back is owed by the time its request is given up", async () => {
+    const { pages, requests } = await checking();
+    const owed: Array<boolean | undefined> = [];
+    requests.at(-1)!.signal.addEventListener("abort", () => owed.push(pages.staleness?.isOwed));
+    pages.holdChecks({});
+    // Whoever is told can end the run, and the one that follows is to ask again.
+    expect(owed).toEqual([true]);
+  });
+
+  test("a check of two pages that ends leaves what a listener has asked of another source", async () => {
+    const calls: Array<{ request: PageRequest; fail: (error: Error) => void }> = [];
+    const pages = new RowPages({
+      source: {
+        load: (request) =>
+          new Promise<Page>((_resolve, fail) => {
+            calls.push({ request, fail });
+          }),
+      },
+      pageSize: PAGE_SIZE,
+      count: COUNT,
+      version: "v7",
+      stale: { reason: "rows", dispute: { kind: "page", offset: 30, limit: 30, known: [] } },
+      onChange: () => {},
+      onStale: () => {},
+      onError: () => {},
+    });
+    pages.sourceChanged();
+    expect(calls.map(({ request }) => request.offset)).toEqual([20, 40]);
+    // Whoever hears that the first is given up has the pages come from elsewhere.
+    calls[0]!.request.signal.addEventListener("abort", () => pages.sourceChanged());
+    calls[1]!.fail(new Error("no page"));
+    await vi.waitFor(() => expect(calls.length).toBeGreaterThan(2));
+    const asked = calls.slice(2);
+    expect(asked.map(({ request }) => request.offset)).toEqual([20, 40]);
+    expect(asked.map(({ request }) => request.signal.aborted)).toEqual([false, false]);
+    expect(pages.staleness?.isOwed).toBe(true);
+    expect(pages.isRefuted).toBe(false);
+    // On its way, and not a check that has failed: `retry()` asks nothing over it.
+    pages.retry();
+    expect(calls).toHaveLength(4);
+    expect(asked.map(({ request }) => request.signal.aborted)).toEqual([false, false]);
+  });
+
+  test("another count under the version that is held leaves nothing to ask of a check held back", async () => {
+    const { pages, requests } = await checking();
+    const holder = {};
+    pages.holdChecks(holder);
+    // As `refresh()` finds it in the page that it reads.
+    expect(pages.stage(COUNT + 1, "v7", [], 0, "direct")).toBeNull();
+    pages.releaseChecks(holder);
+    const asked = requests.length;
+    pages.startChecks();
+    pages.retry();
+    expect(requests).toHaveLength(asked);
+    expect(pages.isStale).toBe(true);
+    expect(pages.staleness?.isOwed).toBe(false);
+  });
+
+  test("what the host states that cannot be ends a check that is on its way", async () => {
+    const { pages, requests, onChecked } = await checking();
+    const check = requests.at(-1)!;
+    expect(pages.stage(COUNT + 1, "v7", [], 0)).toBeNull();
+    expect(check.signal.aborted).toBe(true);
+    expect(onChecked).toHaveBeenCalledOnce();
+    expect(pages.staleness?.isOwed).toBe(false);
+  });
+
+  test("a row elsewhere than it is known to be leaves nothing for retry() of a check that failed", async () => {
+    const { pages, answers, arrive, settled, requests } = setup();
+    await arrive(0, page(0));
+    await arrive(20, page(20, { version: "v8" }));
+    restate(pages);
+    answers.push(new Error("no page"));
+    pages.startChecks();
+    await settled();
+    expect(pages.staleness?.isOwed).toBe(true);
+    expect(pages.stage(COUNT, "v7", [{ key: "row-9", html: "" }], 0, "direct")).toBeNull();
+    const asked = requests.length;
+    pages.retry();
+    expect(requests).toHaveLength(asked);
+    expect(pages.staleness?.isOwed).toBe(false);
+  });
+
+  test("another source that a listener brings while the source changes is asked, and answers", async () => {
+    const { pages, source, requests, pending, arrive, settled } = setup();
+    const lookups: AbortSignal[] = [];
+    source.locate = ({ signal }) => {
+      lookups.push(signal);
+      return new Promise(() => {});
+    };
+    void pages.locate(["row-700"]);
+    await arrive(20, page(20, { version: "v8" }));
+    // Whoever hears that the lookup is given up has the pages come from elsewhere again.
+    let heard = 0;
+    let between = 0;
+    lookups[0]!.addEventListener(
+      "abort",
+      () => {
+        heard++;
+        between = requests.length;
+        pages.sourceChanged();
+      },
+      { once: true },
+    );
+    const asked = requests.length;
+    pages.sourceChanged();
+    expect(heard).toBe(1);
+    expect(lookups[0]!.aborted).toBe(true);
+    // What the first of the two was asked is given up, and what the second was is not.
+    const [first, second] = [requests.slice(asked, between), requests.slice(between)];
+    expect(first.map(({ offset, signal }) => [offset, signal.aborted])).toEqual([[20, true]]);
+    expect(second.map(({ offset, signal }) => [offset, signal.aborted])).toEqual([[20, false]]);
+    expect(pages.isRefuted).toBe(false);
+    pending.at(-1)!.resolve(page(20));
+    await settled();
+    expect(pages.isStale).toBe(false);
+  });
+
+  test("a page that contradicts does not end the check that a listener has begun", async () => {
+    const { pages, requests, answers, onStale } = setup();
+    // Told that the list is stale, the application has the rows come from elsewhere.
+    onStale.mockImplementationOnce(() => pages.sourceChanged());
+    answers.push(page(20, { version: "v8" }));
+    pages.want([20]);
+    await vi.waitFor(() => expect(pages.isStale).toBe(true));
+    // The page is asked again of the new source, and that asking goes on.
+    const last = requests.at(-1)!;
+    expect(requests).toHaveLength(2);
+    expect(last.offset).toBe(20);
+    expect(last.signal.aborted).toBe(false);
+    expect(pages.isRefuted).toBe(false);
+  });
+
+  test("a lookup that contradicts does not end the check that a listener has begun", async () => {
+    const { pages, source, onStale } = setup();
+    const asked: AbortSignal[] = [];
+    source.locate = ({ signal }) => {
+      asked.push(signal);
+      if (asked.length > 1) return new Promise(() => {});
+      return Promise.resolve({
+        count: COUNT,
+        version: "v8",
+        positions: [{ key: "row-700", index: 5 }],
+      });
+    };
+    // Told that the list is stale, the application has the rows come from elsewhere.
+    onStale.mockImplementation(() => pages.sourceChanged());
+    await pages.locate(["row-700"]);
+    expect(pages.isStale).toBe(true);
+    // The lookup is asked again of the new source, and that asking goes on.
+    expect(asked).toHaveLength(2);
+    expect(asked[1]!.aborted).toBe(false);
+    expect(pages.isRefuted).toBe(false);
+  });
+
   test("a lookup that is asked again is given up by the caller, once the next order is in place", async () => {
     const { pages, source } = setup();
     source.locate = vi.fn<NonNullable<PageSource["locate"]>>().mockResolvedValue({
@@ -968,7 +1302,8 @@ describe("RowPages check that something else gets in the way of", () => {
   test("is held for a refresh that reads the list anew, and made again when told to", async () => {
     const { pages, requests, pending } = await checking();
     const first = requests.at(-1)!;
-    pages.holdChecks();
+    const holder = {};
+    pages.holdChecks(holder);
     expect(first.signal.aborted).toBe(true);
     pending.at(-1)!.resolve(page(20));
     await Promise.resolve();
@@ -976,6 +1311,7 @@ describe("RowPages check that something else gets in the way of", () => {
     expect(pages.isStale).toBe(true);
     // Not refuted: it is still to be asked.
     expect(pages.isRefuted).toBe(false);
+    pages.releaseChecks(holder);
     pages.startChecks();
     expect(requests.at(-1)).not.toBe(first);
     pending.at(-1)!.resolve(page(20));

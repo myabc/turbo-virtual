@@ -160,15 +160,32 @@ export class PageLoader {
     this.#failed.clear();
   }
 
+  /** Forgets a failure of `offset` alone, as {@link PageLoader.retry} does for all. */
+  forget(offset: number): void {
+    this.#failed.delete(offset);
+  }
+
   /**
    * Call when the rows of a page change. Aborts its request, if one is in flight, and
    * never delivers it; the next {@link PageLoader.want} requests it again. A page that
-   * has failed stays failed until {@link PageLoader.retry}.
+   * has failed stays failed until {@link PageLoader.retry} or {@link PageLoader.forget}.
    */
   supersede(offset: number): void {
+    this.detach(offset)?.abort();
+  }
+
+  /**
+   * Gives up the request for `offset` as {@link PageLoader.supersede} does, but leaves
+   * aborting it to the caller: whoever listens for that can call back in, and is to find
+   * the new state in place by then.
+   *
+   * @returns The controller of the request given up, which is not delivered; null when
+   * none was in flight.
+   */
+  detach(offset: number): AbortController | null {
     const request = this.#inFlight.get(offset);
     this.#inFlight.delete(offset);
-    request?.controller.abort();
+    return request?.controller ?? null;
   }
 
   /**

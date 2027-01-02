@@ -1457,6 +1457,550 @@ test.describe("an order whose rows are looked up as the host states an order aga
   });
 });
 
+test.describe("a check that a call of refresh() holds back", () => {
+  test("is made once a refresh() that read the page in dispute has failed, also in a hidden list", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      // What the next requests for a page are answered with, in turn; then as the server does.
+      // The list asks for its first page again as the source changes, and that comes under
+      // another version: the list is stale, with the page that a hidden list reads in dispute.
+      const plan: Array<"another" | "hold" | "fail" | "server"> = ["another"];
+      const asked: Array<{ offset: number; as: string }> = [];
+      host.source = {
+        async load(request) {
+          const as = plan.shift() ?? "server";
+          asked.push({ offset: request.offset, as });
+          if (as === "hold") return new Promise(() => {});
+          if (as === "fail") throw new Error("no page");
+          const answer = await server.load(request);
+          return as === "another" ? { ...answer, version: "another" } : answer;
+        },
+        locate: (request) => server.locate!(request),
+      };
+      while (!host.stale) await frames(1);
+      await frames(5);
+      const disputed = asked.find(({ as }) => as === "another")!.offset;
+      // No render asks for anything from here on.
+      host.style.display = "none";
+      await frames(3);
+      // The same order again: the page is asked once more, and that is not answered.
+      plan.length = 0;
+      plan.push("server", "hold");
+      const first = await host.refresh();
+      while (plan.length > 0) await frames(1);
+      // A call that reads that very page, and fails.
+      const before = asked.length;
+      plan.push("fail");
+      const second = await host.refresh();
+      const read = asked[before]!;
+      for (let frame = 0; frame < 30 && host.stale; frame++) await frames(1);
+      return {
+        first: first.status,
+        second: second.status,
+        readsDisputed: read.offset === disputed && read.as === "fail",
+        after: asked.slice(before + 1).map(({ offset }) => offset === disputed),
+        stale: host.stale,
+      };
+    });
+    expect(result).toEqual({
+      first: "committed",
+      second: "failed",
+      readsDisputed: true,
+      // Asked of the list as it is, and the answer fits.
+      after: [true],
+      stale: false,
+    });
+  });
+
+  test("is made of another source that comes while refresh() reads the page in dispute, in a hidden list", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const plan: Array<"another" | "hold" | "server"> = ["another"];
+      host.source = {
+        async load(request) {
+          const as = plan.shift() ?? "server";
+          if (as === "hold") return new Promise(() => {});
+          const answer = await server.load(request);
+          return as === "another" ? { ...answer, version: "another" } : answer;
+        },
+        locate: (request) => server.locate!(request),
+      };
+      while (!host.stale) await frames(1);
+      await frames(5);
+      host.style.display = "none";
+      await frames(3);
+      // The same order again, and the page asked once more without an answer.
+      plan.length = 0;
+      plan.push("server", "hold");
+      const first = await host.refresh();
+      while (plan.length > 0) await frames(1);
+      // A call that reads that very page, and is still reading as the source is replaced.
+      plan.push("hold");
+      const second = host.refresh();
+      while (plan.length > 0) await frames(1);
+      const asked: number[] = [];
+      host.source = {
+        load(request) {
+          asked.push(request.offset);
+          return server.load(request);
+        },
+        locate: (request) => server.locate!(request),
+      };
+      const { status } = await second;
+      for (let frame = 0; frame < 30 && host.stale; frame++) await frames(1);
+      return { first: first.status, second: status, asked, stale: host.stale };
+    });
+    // Asked of the new source, whose answer fits.
+    expect(result).toEqual({ first: "committed", second: "superseded", asked: [0], stale: false });
+  });
+
+  test("is not made by retry() while refresh() reads, and is made when that has taken over", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      // What the next requests for the page at 20 are answered with, in turn.
+      const plan: Array<"another" | "fail"> = [];
+      let asked = 0;
+      let isHeld = false;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      host.source = {
+        async load(request) {
+          if (request.offset === 0 && isHeld) await held;
+          if (request.offset !== 20) return server.load(request);
+          asked++;
+          const as = plan.shift();
+          if (as === "fail") throw new Error("no page");
+          const answer = await server.load(request);
+          return as === "another" ? { ...answer, version: "another" } : answer;
+        },
+        locate: (request) => server.locate!(request),
+      };
+      await frames(5);
+      // The second page comes under another version, and the reader goes back to the first.
+      plan.push("another");
+      host.scrollTop = 22 * 88;
+      while (!host.stale) await frames(1);
+      host.scrollTop = 0;
+      await frames(5);
+      // The same order again: the page is asked once more, and that fails.
+      plan.push("fail");
+      const first = await host.refresh();
+      while (plan.length > 0) await frames(1);
+      await frames(3);
+      // A call that reads the first page, and retry() while it does.
+      isHeld = true;
+      const before = asked;
+      const second = host.refresh();
+      await frames(2);
+      host.retry();
+      await frames(5);
+      const during = { asked: asked - before, stale: host.stale };
+      release();
+      const { status } = await second;
+      for (let frame = 0; frame < 30 && host.stale; frame++) await frames(1);
+      return {
+        first: first.status,
+        during,
+        second: status,
+        asked: asked - before,
+        stale: host.stale,
+      };
+    });
+    expect(result).toEqual({
+      first: "committed",
+      // The read has the say: nothing is asked beside it.
+      during: { asked: 0, stale: true },
+      second: "committed",
+      asked: 1,
+      stale: false,
+    });
+  });
+
+  test("is not made after a page for the reader has contradicted the list meanwhile", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      // What the next requests for a page are answered with, in turn, by its offset.
+      const plans = new Map<number, Array<"another" | "hold">>();
+      const asked = new Map<number, number>();
+      const fails: Array<(error: Error) => void> = [];
+      let isRead = false;
+      host.source = {
+        async load(request) {
+          asked.set(request.offset, (asked.get(request.offset) ?? 0) + 1);
+          if (request.offset === 0 && isRead) {
+            return new Promise((_resolve, reject) => {
+              fails.push(reject);
+            });
+          }
+          const as = plans.get(request.offset)?.shift();
+          if (as === "hold") return new Promise(() => {});
+          const answer = await server.load(request);
+          return as === "another" ? { ...answer, version: "another" } : answer;
+        },
+        locate: (request) => server.locate!(request),
+      };
+      await frames(5);
+      // The second page comes under another version, and the reader goes back to the first.
+      plans.set(20, ["another"]);
+      host.scrollTop = 22 * 88;
+      while (!host.stale) await frames(1);
+      host.scrollTop = 0;
+      await frames(5);
+      // The same order again: the page is asked once more, and is not answered.
+      plans.set(20, ["hold"]);
+      const first = await host.refresh();
+      while (plans.get(20)!.length > 0) await frames(1);
+      // An application that refreshes by the clock: its call holds that asking back.
+      isRead = true;
+      const second = host.refresh();
+      while (fails.length === 0) await frames(1);
+      const before = asked.get(20)!;
+      // The reader scrolls on, to a page that comes under another version as well.
+      plans.set(100, ["another"]);
+      host.scrollTop = 102 * 88;
+      while (plans.get(100)!.length > 0) await frames(1);
+      await frames(3);
+      isRead = false;
+      fails[0]!(new Error("no page"));
+      const { status } = await second;
+      await frames(10);
+      return {
+        first: first.status,
+        second: status,
+        asked: asked.get(20)! - before,
+        stale: host.stale,
+      };
+    });
+    // The page that was in dispute would fit, and is not what the list is stale by now.
+    expect(result).toEqual({ first: "committed", second: "failed", asked: 0, stale: true });
+  });
+
+  test("is not made as the element is taken out while an order waits for a lookup", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const plan: Array<"another" | "hold" | "server"> = ["another"];
+      let loads = 0;
+      const lookups: string[][] = [];
+      let isLookupHeld = false;
+      host.source = {
+        async load(request) {
+          loads++;
+          const as = plan.shift() ?? "server";
+          if (as === "hold") return new Promise(() => {});
+          const answer = await server.load(request);
+          return as === "another" ? { ...answer, version: "another" } : answer;
+        },
+        locate(request) {
+          lookups.push([...request.keys]);
+          return isLookupHeld ? new Promise(() => {}) : server.locate!(request);
+        },
+      };
+      while (!host.stale) await frames(1);
+      await frames(5);
+      // The same order again, and the page asked once more without an answer.
+      plan.length = 0;
+      plan.push("server", "hold");
+      const first = await host.refresh();
+      while (plan.length > 0) await frames(1);
+      // Another order, which waits to hear where a pinned row is.
+      host
+        .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+        .setAttribute("data-turbo-virtual-pin", "");
+      isLookupHeld = true;
+      host.setAttribute("version", "b");
+      while (lookups.length === 0) await frames(1);
+      const before = loads;
+      host.remove();
+      await frames(3);
+      return { first: first.status, loads: loads - before };
+    });
+    expect(result).toEqual({ first: "committed", loads: 0 });
+  });
+
+  test("is not made in between, as refresh() takes over from an order that waits for a lookup", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const plan: Array<"another" | "hold" | "server"> = ["another"];
+      const asked: AbortSignal[] = [];
+      const lookups: AbortSignal[] = [];
+      let isLookupHeld = false;
+      host.source = {
+        async load(request) {
+          asked.push(request.signal);
+          const as = plan.shift() ?? "server";
+          if (as === "hold") return new Promise(() => {});
+          const answer = await server.load(request);
+          return as === "another" ? { ...answer, version: "another" } : answer;
+        },
+        locate(request) {
+          lookups.push(request.signal);
+          return isLookupHeld ? new Promise(() => {}) : server.locate!(request);
+        },
+      };
+      while (!host.stale) await frames(1);
+      await frames(5);
+      // The same order again, and the page asked once more without an answer.
+      plan.length = 0;
+      plan.push("server", "hold");
+      const first = await host.refresh();
+      while (plan.length > 0) await frames(1);
+      // Another order, which waits to hear where a pinned row is.
+      host
+        .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+        .setAttribute("data-turbo-virtual-pin", "");
+      isLookupHeld = true;
+      const version = host.getAttribute("version")!;
+      host.setAttribute("version", "b");
+      while (lookups.length === 0) await frames(1);
+      isLookupHeld = false;
+      const before = asked.length;
+      const call = host.refresh();
+      // What the call reads, and nothing for the list as it was.
+      const between = asked.length - before;
+      const { status } = await call;
+      // The page is asked again once the call has taken over, and is answered in its time.
+      while (host.stale) await frames(1);
+      return {
+        first: first.status,
+        between,
+        status,
+        version: host.getAttribute("version") === version,
+        stale: host.stale,
+      };
+    });
+    expect(result).toEqual({
+      first: "committed",
+      between: 1,
+      status: "committed",
+      version: true,
+      stale: false,
+    });
+  });
+
+  test("is made after a call that another has taken over from, as it began", async ({ page }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const plan: Array<"another" | "hold" | "server"> = ["another"];
+      const asked: AbortSignal[] = [];
+      const lookups: AbortSignal[] = [];
+      let isLookupHeld = false;
+      host.source = {
+        async load(request) {
+          asked.push(request.signal);
+          const as = plan.shift() ?? "server";
+          if (as === "hold") return new Promise(() => {});
+          const answer = await server.load(request);
+          return as === "another" ? { ...answer, version: "another" } : answer;
+        },
+        locate(request) {
+          lookups.push(request.signal);
+          return isLookupHeld ? new Promise(() => {}) : server.locate!(request);
+        },
+      };
+      while (!host.stale) await frames(1);
+      await frames(5);
+      // The same order again, and the page asked once more without an answer.
+      plan.length = 0;
+      plan.push("server", "hold");
+      const first = await host.refresh();
+      while (plan.length > 0) await frames(1);
+      // Another order, which waits to hear where a pinned row is.
+      host
+        .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+        .setAttribute("data-turbo-virtual-pin", "");
+      isLookupHeld = true;
+      const version = host.getAttribute("version")!;
+      host.setAttribute("version", "b");
+      while (lookups.length === 0) await frames(1);
+      isLookupHeld = false;
+      // Whoever hears that the lookup is given up calls `refresh()` in turn.
+      let second: ReturnType<typeof host.refresh> | null = null;
+      lookups.at(-1)!.addEventListener(
+        "abort",
+        () => {
+          second = host.refresh();
+        },
+        { once: true },
+      );
+      const { status } = await host.refresh();
+      const other = await second!;
+      while (host.stale) await frames(1);
+      return {
+        first: first.status,
+        status,
+        other: other.status,
+        version: host.getAttribute("version") === version,
+        stale: host.stale,
+      };
+    });
+    // The first of the two holds nothing back any more: the page is asked again, and fits.
+    expect(result).toEqual({
+      first: "committed",
+      status: "superseded",
+      other: "committed",
+      version: true,
+      stale: false,
+    });
+  });
+
+  test("leaves a refresh() that is called while the host changes the one that counts", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const plan: Array<"another" | "hold" | "server"> = ["another"];
+      const asked: AbortSignal[] = [];
+      const lookups: AbortSignal[] = [];
+      let isLookupHeld = false;
+      host.source = {
+        async load(request) {
+          asked.push(request.signal);
+          const as = plan.shift() ?? "server";
+          if (as === "hold") return new Promise(() => {});
+          const answer = await server.load(request);
+          return as === "another" ? { ...answer, version: "another" } : answer;
+        },
+        locate(request) {
+          lookups.push(request.signal);
+          return isLookupHeld ? new Promise(() => {}) : server.locate!(request);
+        },
+      };
+      while (!host.stale) await frames(1);
+      await frames(5);
+      // The same order again, and the page asked once more without an answer.
+      plan.length = 0;
+      plan.push("server", "hold");
+      const first = await host.refresh();
+      while (plan.length > 0) await frames(1);
+      const version = host.getAttribute("version")!;
+      // Whoever hears that the page is given up changes the host once more.
+      let heard = 0;
+      asked.at(-1)!.addEventListener(
+        "abort",
+        () => {
+          heard++;
+          host.setAttribute("version", "c");
+        },
+        { once: true },
+      );
+      host.setAttribute("version", "b");
+      const { status } = await host.refresh();
+      while (host.stale) await frames(1);
+      return {
+        heard,
+        first: first.status,
+        status,
+        version: host.getAttribute("version") === version,
+        stale: host.stale,
+      };
+    });
+    expect(result).toEqual({
+      heard: 1,
+      first: "committed",
+      status: "committed",
+      version: true,
+      stale: false,
+    });
+  });
+
+  test("is ended by what the host states that cannot be, which leaves a later statement alone", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const plan: Array<"another" | "hold" | "server"> = ["another"];
+      const asked: AbortSignal[] = [];
+      host.source = {
+        async load(request) {
+          asked.push(request.signal);
+          const as = plan.shift() ?? "server";
+          if (as === "hold") return new Promise(() => {});
+          const answer = await server.load(request);
+          return as === "another" ? { ...answer, version: "another" } : answer;
+        },
+        locate: (request) => server.locate!(request),
+      };
+      while (!host.stale) await frames(1);
+      await frames(5);
+      plan.length = 0;
+      plan.push("server", "hold");
+      const first = await host.refresh();
+      while (plan.length > 0) await frames(1);
+      const count = host.getAttribute("count")!;
+      let heard = 0;
+      // Whoever hears that the page is given up moves the element, and states an order.
+      asked.at(-1)!.addEventListener(
+        "abort",
+        () => {
+          heard++;
+          const parent = host.parentElement!;
+          host.remove();
+          host.setAttribute("count", count);
+          parent.append(host);
+          host.setAttribute("version", "later");
+        },
+        { once: true },
+      );
+      // Another count under the version that is held.
+      host.setAttribute("count", String(Number(count) + 1));
+      await frames(10);
+      return { first: first.status, heard, version: host.getAttribute("version") };
+    });
+    // Not put back to what the run that has ended had.
+    expect(result).toEqual({ first: "committed", heard: 1, version: "later" });
+  });
+});
+
 test.describe("what showed the list to be out of date is asked again", () => {
   /**
    * Has the next page that the reader needs come under another version, once: the list is

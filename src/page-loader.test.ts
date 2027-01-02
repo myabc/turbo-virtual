@@ -226,6 +226,37 @@ describe("PageLoader", () => {
     expect(loader.failedAt(32)).toBe(false);
   });
 
+  test("a detached request is given up without being aborted, and is not delivered", async () => {
+    const { loader, requests, request, onPage } = setup();
+    loader.want([0]);
+    const controller = loader.detach(0);
+    // For the caller to abort, once whoever listens can be let back in.
+    expect(request(0).signal.aborted).toBe(false);
+    expect(loader.pending).toBe(0);
+    controller!.abort();
+    expect(request(0).signal.aborted).toBe(true);
+    request(0).resolve(page("old"));
+    await settled();
+    expect(onPage).not.toHaveBeenCalled();
+    loader.want([0]);
+    expect(requests).toHaveLength(2);
+    expect(loader.detach(32)).toBeNull();
+  });
+
+  test("a failure that is forgotten for one offset is requested again, and no other", async () => {
+    const { loader, requests, request } = setup();
+    loader.want([0, 32]);
+    request(0).reject(new Error("no page"));
+    request(1).reject(new Error("no page"));
+    await settled();
+    loader.forget(32);
+    expect(loader.failedAt(32)).toBe(false);
+    expect(loader.failedAt(0)).toBe(true);
+    loader.want([0, 32]);
+    expect(requests).toHaveLength(3);
+    expect(request(2).offset).toBe(32);
+  });
+
   test("an old rejection does not disturb its replacement in flight", async () => {
     const { loader, request, onPage, onError } = setup();
     loader.want([0]);

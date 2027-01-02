@@ -11,7 +11,7 @@ import {
 } from "./preservation.ts";
 import type { ReaderPosition } from "./reader-position.ts";
 import { keyOf } from "./renderer.ts";
-import { OrderConflict, type SparseOrder } from "./row-order.ts";
+import { OrderConflict, type RowLocation, type SparseOrder } from "./row-order.ts";
 import type { RowPages } from "./row-pages.ts";
 import type { RowWindow } from "./row-window.ts";
 import type { Scroller } from "./scroller.ts";
@@ -281,20 +281,18 @@ export class Refresh {
     const isInBatch = this.#isBatchOpen;
     const hadHost = this.#before !== null && previous === null;
     this.#generation++;
+    // Before anyone is told, as the call itself is: whoever listens can change the host
+    // once more, which is then part of what this call leaves behind.
+    if (isInBatch) this.#ignoresBatch = true;
     // In place before anyone is told: whoever listens finds this call the one that counts,
     // and one that they make then is the later of the two.
     this.#drop(call);
-    if (isInBatch) this.#ignoresBatch = true;
     if (previous) this.#finish(previous, "superseded");
     // What a morph or a script had stated counts for nothing now, whichever call it is
     // that goes on. Not what whoever was just told has stated since: that is a change of
     // its own, later than this call, and the host is left to say it.
     if (hadHost && !isInBatch && !this.#isBatchOpen && !signal.aborted) reflect();
-    if (!this.#isLive(call)) return result;
-    // What is asked again of the list as it is waits for what this call brings: it is
-    // made once more when the call has taken over or has come to nothing.
-    this.#options.pages.holdChecks();
-    // Whoever was told that it is given up can have called `refresh()` in turn.
+    // Whoever was told of any of that can have called `refresh()` in turn.
     if (!this.#isLive(call)) return result;
     if (isInBatch) {
       // Not before the host is done changing.
@@ -347,6 +345,8 @@ export class Refresh {
   stop(status: "disconnected" | "superseded", brought: Element | null = null): void {
     const direct = this.#direct;
     this.#isStopping = true;
+    // First: resuming the pages, as dropping an order does, would have the source asked.
+    this.#options.pages.close();
     this.#drop();
     // Only what came with the very change that ends this run stays: a list that starts
     // anew for another `src` opens with it. Rows from before are of the source that is gone.
@@ -454,8 +454,11 @@ export class Refresh {
     // Whoever hears that the list is stale can call `refresh()`, which is then the one
     // that counts: nothing of it is ended here.
     const generation = this.#generation;
+    // Nor of a run that has ended: whoever hears that what was asked again is given up
+    // can take the element out and put it back, and the host is then the next run's.
+    const isCurrent = () => this.#generation === generation && !this.#options.signal.aborted;
     const reject = () => {
-      if (this.#generation === generation) this.reject();
+      if (isCurrent()) this.reject();
     };
     const order = pages.stage(host.count, host.version, host.rows, host.offset ?? 0);
     if (!order) {
@@ -463,7 +466,7 @@ export class Refresh {
       reject();
       return;
     }
-    if (this.#generation !== generation) return;
+    if (!isCurrent()) return;
     const repeats =
       previous?.origin === "host" &&
       previous.count === host.count &&
@@ -573,11 +576,17 @@ export class Refresh {
     this.#direct = next;
     this.#invalidated = new Set();
     this.#defer(false);
+    // What is asked again of the list as it is waits for what the call brings, from
+    // before anyone is told and before the pages are asked once more: nothing is asked
+    // between two refreshes. The call lets go as it ends, whoever ends it, and so holds
+    // nothing once it has ended.
+    if (next) pages.holdChecks(next);
     proposal?.abort.abort();
     const wasPaused = pages.isPaused;
     if (wasPaused) pages.resume();
-    // What a call of `refresh()` had held back is asked again of the list as it is,
-    // unless another call takes over, or the element stops.
+    // What a host refresh had left to ask is asked of the list as it is, unless a call
+    // takes over, which holds it back, or the element stops. What a call had held back
+    // is asked as the call ends.
     else if (!next && !this.#isStopping) pages.startChecks();
     // Not while another refresh takes over from this one: whoever waits then waits for it.
     // Which one does is known only once the caller is done.
@@ -597,10 +606,16 @@ export class Refresh {
     if (this.#direct === call) this.#direct = null;
     call.resolve({ status });
     // Only its own: a later call can have reserved the same page meanwhile.
+    const { pages } = this.#options;
     if (call.offset !== null && this.#reader === call) {
       this.#reader = null;
-      this.#options.pages.release(call.offset);
+      pages.release(call.offset);
     }
+    // Only now that its page is anyone's again: what the call held back is asked of the
+    // list as it is. Not where the call has taken over, which asks once the order is on
+    // record; nor where another call goes on, or the element stops.
+    pages.releaseChecks(call);
+    if (status !== "committed" && this.#direct === null && !this.#isStopping) pages.startChecks();
     if (status !== "committed") call.abort.abort();
   }
 
@@ -686,7 +701,7 @@ export class Refresh {
           .slice(at + 1)
           .some(({ version, count }) => version === one.version && count !== one.count),
       );
-      if (differs) pages.dispute("rows", "direct", page.offset);
+      if (differs) pages.dispute("rows", "direct", page.offset, positionsOf(page));
       order = differs ? null : this.#stage(page);
       // Of the same list as the page at the end: a row that they hold is not gone.
       for (const earlier of passed) {
@@ -696,8 +711,9 @@ export class Refresh {
     } catch (error) {
       order = null;
       // A row in two places under one version is as little one list as two counts are.
-      if (error instanceof OrderConflict) pages.dispute("rows", "direct", page.offset);
-      else onError(offset, error);
+      if (error instanceof OrderConflict) {
+        pages.dispute("rows", "direct", page.offset, positionsOf(page));
+      } else onError(offset, error);
     }
     if (!this.#isLive(call)) return;
     if (!order) {
@@ -742,7 +758,9 @@ export class Refresh {
       return pages.stage(page.count, page.version, page.rows, page.offset, "direct");
     } catch (error) {
       if (error instanceof OrderConflict || page.version !== pages.version) throw error;
-      pages.dispute("rows", "direct", page.offset);
+      // With where the page says its rows are: what was known there is kept, as for a
+      // page that the list reads itself.
+      pages.dispute("rows", "direct", page.offset, positionsOf(page));
       return null;
     }
   }
@@ -1064,6 +1082,11 @@ export class Refresh {
     }
     return rows;
   }
+}
+
+/** Where a page says its rows are. */
+function positionsOf({ rows, offset }: Page): RowLocation[] {
+  return rows.map(({ key }, at) => ({ key, index: offset + at }));
 }
 
 /** Tells two readings of what there is to bring along apart. */
