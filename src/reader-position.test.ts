@@ -461,6 +461,19 @@ describe("a reveal of a row that the list has not seen", () => {
     expect(await revealed).toBeNull();
   });
 
+  test("is not taken up by a restore once the run has stopped", async () => {
+    const { reader, scroller, stop } = setup();
+    const { look, signals } = lookup();
+    const revealed = reader.reveal("z", {}, look);
+    // Whoever hears that the reveal has ended takes the element out.
+    signals[0]!.addEventListener("abort", () => stop.abort());
+    scroller.startSeeking.mockClear();
+    reader.restore({ key: "a", offset: 0 });
+    expect(await revealed).toBeNull();
+    expect(reader.isSeeking).toBe(false);
+    expect(scroller.startSeeking).not.toHaveBeenCalled();
+  });
+
   test("that is on its way and waits for a stale list ends when that has taken too long", async () => {
     const { reader, keys } = setup();
     const { look } = lookup();

@@ -427,6 +427,8 @@ export class ReaderPosition {
     // Whoever heard that a reveal has ended can have called for another, here or in
     // another list of the scroller: that is the later of the two, and keeps its place.
     if (calls !== this.#calls || claim !== this.#scroller.claim) return;
+    // Or can have taken the element out: the run has ended, and takes no scroller.
+    if (this.#options.signal.aborted) return;
     this.#pending = place;
     if (place) this.#scroller.startSeeking(this);
   }
