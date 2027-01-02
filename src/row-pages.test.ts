@@ -865,6 +865,175 @@ describe("RowPages check of what is in dispute", () => {
   });
 });
 
+describe("RowPages check that something else gets in the way of", () => {
+  const restate = (pages: RowPages, origin: "host" | "direct" = "host") =>
+    pages.commitOrder(pages.stage(COUNT, "v7", [], 0, origin)!, "v7", [], origin);
+  /** A list that a page at 20 has shown to be out of date, with that page asked again. */
+  const checking = async () => {
+    const all = setup();
+    const { pages, arrive } = all;
+    await arrive(20, page(20, { version: "v8" }));
+    restate(pages);
+    pages.startChecks();
+    return all;
+  };
+
+  test("a lookup that is asked again is given up by the caller, once the next order is in place", async () => {
+    const { pages, source } = setup();
+    source.locate = vi.fn<NonNullable<PageSource["locate"]>>().mockResolvedValue({
+      count: COUNT,
+      version: "v8",
+      positions: [{ key: "row-700", index: 5 }],
+    });
+    await pages.locate(["row-700"]);
+    expect(pages.isStale).toBe(true);
+    let asked: AbortSignal | null = null;
+    source.locate = ({ signal }) => {
+      asked = signal;
+      return new Promise(() => {});
+    };
+    restate(pages);
+    pages.startChecks();
+    expect(asked).not.toBeNull();
+    const detached = restate(pages);
+    // Whoever listens for it to be given up is told when the caller is done.
+    expect(asked!.aborted).toBe(false);
+    for (const controller of detached) controller.abort();
+    expect(asked!.aborted).toBe(true);
+  });
+
+  test("is asked for once more when all content is invalidated, with nobody to want a row", async () => {
+    const { pages, requests, pending, offsets } = await checking();
+    const first = requests.at(-1)!;
+    const before = offsets().length;
+    // As in a list that is hidden: nothing renders, so nothing states what is wanted.
+    pages.invalidateAll();
+    expect(first.signal.aborted).toBe(true);
+    expect(offsets().slice(before)).toEqual([20]);
+    pending.at(-1)!.resolve(page(20));
+    await vi.waitFor(() => expect(pages.isStale).toBe(false));
+  });
+
+  test("is asked for once more when a row of its page is invalidated, with nobody to want a row", async () => {
+    const { pages, arrive, requests, pending, offsets } = setup();
+    await arrive(20, page(20));
+    pages.invalidate("row-21");
+    await arrive(20, page(20, { version: "v8" }));
+    restate(pages);
+    pages.want([]);
+    pages.startChecks();
+    const first = requests.at(-1)!;
+    const before = offsets().length;
+    pages.invalidate("row-22");
+    expect(first.signal.aborted).toBe(true);
+    expect(offsets().slice(before)).toEqual([20]);
+    pending.at(-1)!.resolve(page(20));
+    await vi.waitFor(() => expect(pages.isStale).toBe(false));
+  });
+
+  test("ends for another page that does not fit, which a fitting answer cannot make up for", async () => {
+    const { pages, arrive, pending, onChecked, offsets } = setup();
+    await arrive(20, page(20, { version: "v8" }));
+    restate(pages);
+    pages.want([0]);
+    pages.startChecks();
+    expect(offsets().slice(-2)).toEqual([0, 20]);
+    const [start, disputed] = pending.slice(-2);
+    start!.resolve(page(0, { version: "v9" }));
+    await vi.waitFor(() => expect(pages.isRefuted).toBe(true));
+    disputed!.resolve(page(20));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pages.isStale).toBe(true);
+    expect(pages.isRefuted).toBe(true);
+    expect(onChecked).toHaveBeenCalledOnce();
+  });
+
+  test("ends for a lookup that does not fit", async () => {
+    const { pages, source, pending, onChecked } = await checking();
+    source.locate = vi.fn<NonNullable<PageSource["locate"]>>().mockResolvedValue({
+      count: COUNT,
+      version: "v9",
+      positions: [{ key: "row-700", index: 5 }],
+    });
+    expect((await pages.locate(["row-700"])).status).toBe("inconsistent");
+    expect(pages.isRefuted).toBe(true);
+    pending.at(-1)!.resolve(page(20));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pages.isStale).toBe(true);
+    expect(onChecked).toHaveBeenCalledOnce();
+  });
+
+  test("is held for a refresh that reads the list anew, and made again when told to", async () => {
+    const { pages, requests, pending } = await checking();
+    const first = requests.at(-1)!;
+    pages.holdChecks();
+    expect(first.signal.aborted).toBe(true);
+    pending.at(-1)!.resolve(page(20));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pages.isStale).toBe(true);
+    // Not refuted: it is still to be asked.
+    expect(pages.isRefuted).toBe(false);
+    pages.startChecks();
+    expect(requests.at(-1)).not.toBe(first);
+    pending.at(-1)!.resolve(page(20));
+    await vi.waitFor(() => expect(pages.isStale).toBe(false));
+  });
+
+  test("of a list without rows asks for the page that the count was in dispute of", async () => {
+    const { pages, offsets, pending } = setup(0);
+    // A page that `refresh()` read says one row, under the version that has none.
+    expect(pages.stage(1, "v7", [row(1)], 0, "direct")).toBeNull();
+    expect(pages.isStale).toBe(true);
+    pages.commitOrder(pages.stage(0, "v7", [], 0)!, "v7", []);
+    pages.startChecks();
+    expect(pages.isStale).toBe(true);
+    expect(offsets()).toEqual([0]);
+    pending.at(-1)!.resolve(page(0, { rows: [] }, 0));
+    await vi.waitFor(() => expect(pages.isStale).toBe(false));
+  });
+
+  test("that has failed can be made again by a run that takes the list up", async () => {
+    const { pages, source, answers, settled, load, arrive } = setup();
+    await arrive(20, page(20, { version: "v8" }));
+    restate(pages);
+    answers.push(new Error("down"));
+    pages.startChecks();
+    await settled();
+    await Promise.resolve();
+    expect(pages.isRefuted).toBe(true);
+    const next = new RowPages({
+      source,
+      pageSize: PAGE_SIZE,
+      count: COUNT,
+      version: "v7",
+      stale: pages.staleness,
+      onChange: () => {},
+      onStale: () => {},
+      onError: () => {},
+    });
+    const before = load.mock.calls.length;
+    next.retry();
+    expect(load.mock.calls.slice(before).map(([request]) => request.offset)).toEqual([20]);
+  });
+
+  test("what the host stated wrongly stays wrong when the row that it contradicted is let go of", async () => {
+    const { pages, arrive } = setup();
+    await arrive(0, page(0));
+    const wrong = [row(999)];
+    expect(pages.stage(COUNT, "v7", wrong, 0)).toBeNull();
+    expect(pages.isStale).toBe(true);
+    pages.invalidateAll();
+    pages.want([]);
+    // The same again is as wrong as it was.
+    expect(pages.stage(COUNT, "v7", wrong, 0)).toBeNull();
+    expect(pages.order.indexOf("row-1")).toBe(0);
+    expect(pages.isStale).toBe(true);
+  });
+});
+
 describe("RowPages.locate in a proposed order", () => {
   const proposal = () => ({ order: new SparseOrder(900), version: "v8" });
 

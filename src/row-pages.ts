@@ -25,7 +25,7 @@ interface KnownPosition {
 export type Dispute =
   | { kind: "page"; offset: number; limit: number; known: readonly KnownPosition[] }
   | { kind: "lookup"; keys: readonly string[]; known: readonly KnownPosition[] }
-  | { kind: "host" };
+  | { kind: "host"; known: readonly KnownPosition[] };
 
 /** Who states an order: the host, by its markup, or a page that `refresh()` asked for. */
 export type OrderOrigin = "host" | "direct";
@@ -34,6 +34,11 @@ export type OrderOrigin = "host" | "direct";
 export interface Staleness {
   reason: StaleDetail["reason"];
   dispute: Dispute;
+  /**
+   * Whether what is in dispute can be asked again with `retry()`: asking has failed, or
+   * was cut short as the run ended. Not once it has been contradicted again.
+   */
+  isOwed?: boolean;
 }
 
 /** Pages kept beyond the rows that are mounted. */
@@ -127,13 +132,16 @@ export class RowPages {
       this.#dispute = options.stale.dispute;
       // What was known then is known still: it is what an answer has to agree with.
       this.#order.learn(knownOf(this.#dispute));
+      if (options.stale.isOwed && this.#dispute.kind !== "host") this.#check = "owed";
     }
     this.#loader = new PageLoader({
       source,
       pageSize,
       onPage: (offset, page, excluded) => {
         const fits = this.commitPage(page, excluded);
-        const isChecked = this.#pageChecked(offset, fits ? "fits" : "contradicts");
+        // A page that is not asked again and does not fit ends the asking all the same.
+        const isChecked =
+          this.#pageChecked(offset, fits ? "fits" : "contradicts") || (!fits && this.#refute());
         // Last, so that nobody acts on the rows before it is known whether they fit.
         options.onChange();
         if (isChecked) options.onChecked?.();
@@ -379,8 +387,9 @@ export class RowPages {
     const isSame = order === this.#order;
     const detached = this.#loader.detachAll();
     this.#refused.clear();
-    // Whatever was asked again was asked before this order was stated.
-    this.#endCheck();
+    // Whatever was asked again was asked before this order was stated. Its lookup is
+    // given up with the rest, by the caller.
+    this.#endCheck(detached);
     if (!isSame) {
       detached.push(this.#lookups);
       this.#lookups = new AbortController();
@@ -544,12 +553,20 @@ export class RowPages {
     this.#paused = { promise, resolve };
     // What was asked again is given up with the rest, and is asked once more should the
     // list stay as it is.
-    if (this.#check === "active") {
-      this.#endCheck();
-      this.#check = "due";
-    }
+    this.holdChecks();
     this.#loader.reset();
     this.#retireLookups();
+  }
+
+  /**
+   * Gives up asking again for what is in dispute, for a refresh that is about to read
+   * the list anew: what it brings comes first. Asked once more by
+   * {@link RowPages.startChecks}, should the list stay as it is.
+   */
+  holdChecks(): void {
+    if (this.#check !== "active") return;
+    this.#endCheck();
+    this.#check = "due";
   }
 
   /** Has the source asked again after {@link RowPages.pause}. The caller renders. */
@@ -590,18 +607,15 @@ export class RowPages {
       return;
     }
     // As the pages are now, which need not be as they were when the rows were asked for.
+    // The first of them in any case, also past the end or in a list without rows: what
+    // was in dispute can be the count, which only the source can state again.
+    const first = this.pageOf(dispute.offset);
     const end = Math.min(dispute.offset + Math.max(1, dispute.limit), this.#order.size);
-    for (let offset = this.pageOf(dispute.offset); offset < end; offset += this.#pageSize) {
+    for (let offset = first; offset === first || offset < end; offset += this.#pageSize) {
       this.#checkPages.add(offset);
       this.#refused.delete(offset);
       // Nothing that was asked before counts.
       this.#loader.supersede(offset);
-    }
-    if (this.#checkPages.size === 0) {
-      // Past the end of the list by now: no rows are there to be wrong.
-      this.#settleDispute();
-      this.#options.onChecked?.();
-      return;
     }
     this.want(this.#wanted);
   }
@@ -633,20 +647,41 @@ export class RowPages {
     this.#options.onChange();
   }
 
-  /** Gives up the asking again that is under way. What is in dispute stays so. */
-  #endCheck(): void {
+  /**
+   * Gives up the asking again that is under way. What is in dispute stays so.
+   *
+   * @param detached - Takes the controller of a lookup, for the caller to abort once all
+   * else is in place. Without it the lookup is given up here.
+   */
+  #endCheck(detached?: AbortController[]): void {
     const pages = [...this.#checkPages];
     this.#checkPages.clear();
     const lookup = this.#checkLookup;
     this.#checkLookup = null;
     this.#check = "none";
     for (const offset of pages) this.#loader.supersede(offset);
-    lookup?.abort();
+    if (detached && lookup) detached.push(lookup);
+    else lookup?.abort();
+  }
+
+  /**
+   * Ends the asking again for an answer that does not fit the order and is not the one
+   * asked again: whatever that one says, the source has shown once more that the list is
+   * not as it is held. Only another refresh helps.
+   *
+   * @returns Whether a check was under way.
+   */
+  #refute(): boolean {
+    if (!this.#isStale || this.#check !== "active") return false;
+    this.#endCheck();
+    return true;
   }
 
   /** What is in dispute when `origin` has stated what cannot be. */
   #disputeOf(origin: OrderOrigin, offset: number, positions: readonly RowLocation[]): Dispute {
-    return origin === "host" ? { kind: "host" } : this.#pageDispute(offset, positions);
+    return origin === "host"
+      ? { kind: "host", known: this.#contradictedBy(positions) }
+      : this.#pageDispute(offset, positions);
   }
 
   #pageDispute(offset: number, positions: readonly RowLocation[]): Dispute {
@@ -735,6 +770,11 @@ export class RowPages {
       keys,
       known: this.#contradictedBy(positions),
     }));
+    // Also the lookup that is itself the asking again, which then has no more to say.
+    if (this.#refute()) {
+      this.#options.onChecked?.();
+      this.#options.onChange();
+    }
     return { status: "inconsistent", reason };
   }
 
@@ -773,14 +813,29 @@ export class RowPages {
   invalidate(key: string): void {
     this.#cache.drop(key);
     const index = this.#order.indexOf(key);
-    if (index !== undefined) this.#loader.supersede(this.pageOf(index));
-    else this.#loader.exclude(key);
+    if (index === undefined) {
+      this.#loader.exclude(key);
+      return;
+    }
+    const offset = this.pageOf(index);
+    this.#loader.supersede(offset);
+    if (this.#checkPages.has(offset)) this.#askChecksAgain();
   }
 
   /** {@link RowPages.invalidate} for every row. */
   invalidateAll(): void {
     this.#cache.clear();
     this.#forgetRequests();
+    this.#askChecksAgain();
+  }
+
+  /**
+   * Has the pages that are asked again requested once more, after their requests were
+   * given up for content that has changed. Not left to the next render: a hidden list
+   * has none, and the asking again goes on wherever the reader is.
+   */
+  #askChecksAgain(): void {
+    if (this.#checkPages.size > 0 && !this.#paused) this.want(this.#wanted);
   }
 
   /** Aborts all requests, for pages and for positions, and forgets what earlier answers lacked. */
@@ -812,7 +867,11 @@ export class RowPages {
    */
   get staleness(): Staleness | null {
     if (!this.#isStale) return null;
-    return { reason: this.#staleReason, dispute: this.#dispute ?? { kind: "host" } };
+    return {
+      reason: this.#staleReason,
+      dispute: this.#dispute ?? { kind: "host", known: [] },
+      isOwed: this.#check !== "none",
+    };
   }
 
   /** The list is up to date as far as anyone knows: nothing is in dispute. */
@@ -853,7 +912,7 @@ function ended(signal: AbortSignal): Promise<never> {
 }
 
 function knownOf(dispute: Dispute): readonly KnownPosition[] {
-  return dispute.kind === "host" ? [] : dispute.known;
+  return dispute.known;
 }
 
 function positionsOf({ rows, offset }: Page): RowLocation[] {
