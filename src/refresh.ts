@@ -797,6 +797,9 @@ export class Refresh {
       // That gives requests up, and whoever hears of it can start a refresh that counts
       // instead: what waits on that one is not this order's to end.
       if (!this.#isCurrent(proposal)) return;
+      // Or can have the host state an order again: this one gives up nothing that waits
+      // on it, which that order may bring.
+      if (this.#yields(proposal)) return;
       if (result.status === "deferred") {
         proposal.blocked = proposal.hasFailed ? "failed" : "deferred";
         if (!proposal.hasFailed) {

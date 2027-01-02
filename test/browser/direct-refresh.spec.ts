@@ -2932,4 +2932,52 @@ test.describe("an order that ends or waits, and what the host states meanwhile",
     });
     expect(result).toEqual({ status: "failed", heard: 1, version: "later" });
   });
+
+  test("an order asks nothing more once a listener has had the host state another as its pages are given up", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const pending: AbortSignal[] = [];
+      const lookups: string[] = [];
+      let hangs = false;
+      host.source = {
+        load(request) {
+          if (!hangs) return server.load(request);
+          pending.push(request.signal);
+          return new Promise(() => {});
+        },
+        locate() {
+          lookups.push(host.getAttribute("version")!);
+          return new Promise(() => {});
+        },
+      };
+      await frames(5);
+      host
+        .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+        .setAttribute("data-turbo-virtual-pin", "");
+      // A page on its way, which an order that has to wait gives up.
+      hangs = true;
+      host.scrollTop = 40_000;
+      for (let frame = 0; frame < 60 && pending.length === 0; frame++) await frames(1);
+      let heard = 0;
+      pending[0]!.addEventListener(
+        "abort",
+        () => {
+          heard++;
+          host.setAttribute("version", "c");
+        },
+        { once: true },
+      );
+      host.setAttribute("version", "b");
+      await frames(5);
+      return { heard, lookups };
+    });
+    // Only the order that the host states in the end looks its pinned row up.
+    expect(result).toEqual({ heard: 1, lookups: ["c"] });
+  });
 });
