@@ -369,15 +369,16 @@ export class TurboVirtualListElement extends HTMLElement {
       const restart = !this.#running || replaced || !isSameList;
       const isMorphed = this.#isMorphed;
       this.#isMorphed = false;
+      const isLocateChanged = this.#isLocateChanged;
+      this.#isLocateChanged = false;
+      this.#updateQueued = false;
+      // Out of the page: what a morph brought stays for the start that puts it back.
+      if (!this.#connected) return;
       // Rows came for the `src` that their markup named. A script can have set another
       // since, in the same turn: they are not that list's.
       const brought = this.getAttribute("src") === this.#broughtFor ? this.#brought : null;
       const isForeign = this.#brought !== null && brought === null;
       this.#brought = null;
-      const isLocateChanged = this.#isLocateChanged;
-      this.#isLocateChanged = false;
-      this.#updateQueued = false;
-      if (!this.#connected) return;
       // Another `src` is another list, which opens afresh in any case.
       if (replaced && isMorphed && isSameList) this.#warnOfReplacedList();
       if (restart) {
@@ -762,6 +763,9 @@ export class TurboVirtualListElement extends HTMLElement {
         this,
       );
     }
+    // What a morph brought is taken, or was for another list. Not while the host is
+    // still to be acted on, which reads it once more.
+    if (!this.#updateQueued) this.#brought = null;
     this.#warnOfInline();
     this.#window.start();
     // Its first render can have the application take the list out.
@@ -992,7 +996,8 @@ export class TurboVirtualListElement extends HTMLElement {
     // Whoever was told that the old list has ended can have set yet another `src` since:
     // nothing that a morph brought is of that one.
     if (this.getAttribute("src") !== this.#broughtFor) refresh.forget();
-    // An element put back in the turn of a morph starts before it has acted on the morph.
+    // An element put back after a morph starts before it has acted on the morph, or
+    // was out of the page when it would have.
     else if (this.#brought) refresh.receive(this.#brought);
     // A reader who has not come to the list yet, or has just begun it, is not moved.
     this.#returnsToStart ||= !this.#wasAtEdge;

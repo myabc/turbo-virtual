@@ -605,6 +605,7 @@ test("an element taken out as its list takes its new attributes starts no run", 
   await page.evaluate(() => document.body.append(window.taken!));
   await expectOpenedAtStart(page);
   expect(await page.evaluate(() => window.runSignals?.size)).toBe(1);
+  await expect(page.locator("#rows .t").first()).toHaveText("of another list");
 });
 
 test("an element put back as its list takes its new attributes runs once", async ({ page }) => {
@@ -688,6 +689,31 @@ test("a list put in the place of the old one as that takes its attributes is rea
   await expectRealRows(page);
   // The rows that came with the list are known: their page is not asked for.
   expect(urls.filter((url) => /[?&]offset=0(&|$)/.test(url))).toEqual([]);
+});
+
+test("a list for another src stays for an element that is put back in a later turn", async ({
+  page,
+}) => {
+  const { list } = await openList(page);
+  await nameList(page);
+  await list.evaluate(async (host) => {
+    const parent = host.parentElement!;
+    const next = host.cloneNode(true) as Element;
+    next.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+    const rows = next.querySelector("[data-turbo-virtual-list]")!;
+    rows.className = "of-another";
+    rows.setAttribute("aria-label", "Another list");
+    for (const text of rows.querySelectorAll(".t")) text.textContent = "of another list";
+    window.Turbo.morphElements(host, next);
+    host.remove();
+    for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+    parent.append(host);
+  });
+  const rows = page.locator("#rows");
+  await expect(rows).toHaveClass("of-another");
+  await expect(rows).toHaveAttribute("aria-label", "Another list");
+  await expect(rows.locator(".t").first()).toHaveText("of another list");
+  await expectOpenedAtStart(page);
 });
 
 test("a morph to another src whose host cannot be read leaves the list as it is", async ({
