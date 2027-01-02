@@ -112,11 +112,14 @@ export class Scroller {
 
   /** Makes `seeker` the only one: two lists going to different places would never arrive. */
   startSeeking(seeker: Seeker): void {
-    if (this.#shared.seeker === seeker) return;
-    this.#shared.seeker?.release();
+    const previous = this.#shared.seeker;
+    if (previous === seeker) return;
+    // In place first: whoever hears of the release can have another list seek, which is
+    // then the later of the two, and releases this one.
     this.#shared.seeker = seeker;
     this.#shared.claim++;
     this.#shared.claimant = seeker;
+    previous?.release();
   }
 
   /** Call when `seeker` has given up. */

@@ -293,6 +293,25 @@ describe("a reveal of a row that the list has not seen", () => {
     expect(await second).toBeNull();
   });
 
+  test("a reveal made as the one before is given up is the later of the two", async () => {
+    const { reader } = setup();
+    const { look, signals } = lookup();
+    const first = reader.reveal("z", {}, look);
+    let third: Promise<HTMLElement | null> | undefined;
+    signals[0]!.addEventListener("abort", () => {
+      third = reader.reveal("x", {}, look);
+    });
+    const second = reader.reveal("y", {}, look);
+    expect(await first).toBeNull();
+    // Called for before the listener's, which is therefore the one that goes on.
+    expect(await second).toBeNull();
+    expect(reader.awaitingKey).toBe("x");
+    expect(look).toHaveBeenCalledTimes(2);
+    expect(signals[1]!.aborted).toBe(false);
+    reader.release();
+    expect(await third).toBeNull();
+  });
+
   test("a reader who scrolls ends it", async () => {
     const { reader, scroller } = setup();
     const { look, signals, settle } = lookup();

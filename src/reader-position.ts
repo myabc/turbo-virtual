@@ -99,6 +99,8 @@ export class ReaderPosition {
   #revealedAt = 0;
   /** Where the scroller was when the place was last recorded. */
   #recordedAt = 0;
+  /** Calls of {@link ReaderPosition.reveal} so far: tells one that was called for meanwhile. */
+  #calls = 0;
   /** The field that the reader has just typed in, for {@link EDIT_FRAMES} frames. */
   #edited: Element | null = null;
   #editFrames = 0;
@@ -247,7 +249,11 @@ export class ReaderPosition {
     this.#window.catchUp();
     // That can render, and the application then take the list out.
     if (this.#options.signal.aborted) return Promise.resolve(null);
+    const call = ++this.#calls;
     this.release();
+    // Whoever heard that the reveal before has ended can have called for another, which is
+    // the later of the two.
+    if (call !== this.#calls) return Promise.resolve(null);
     const { align = "start", focus = false } = options;
     // The executor runs at once, so the reveal is under way from here on.
     const reveal: Reveal = {
@@ -271,6 +277,8 @@ export class ReaderPosition {
     const wasCurrent = this.#lastClaim === this.#scroller.claim;
     // Also while it waits: whoever takes the scroller next ends it.
     this.#scroller.startSeeking(this);
+    // That ends the reveal of another list, and whoever hears of it can have ended this one.
+    if (this.#reveal !== reveal) return revealed;
     // Taking it has moved nobody: the place that was recorded is as good as it was.
     if (lookup && wasCurrent) this.#lastClaim = this.#scroller.claim;
     if (lookup) {

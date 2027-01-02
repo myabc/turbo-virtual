@@ -57,6 +57,30 @@ describe("Scroller.claim", () => {
   });
 });
 
+describe("Scroller.startSeeking", () => {
+  test("a list that seeks as another is released is the later of the two", () => {
+    const [first, second] = shared();
+    const third = Scroller.of({
+      getAttribute: () => "#scroller",
+      closest: () => first.target,
+    } as unknown as HTMLElement);
+    const mine = seeker();
+    const theirs = seeker();
+    const last = seeker();
+    first.startSeeking(mine);
+    mine.release.mockImplementation(() => {
+      first.stopSeeking(mine);
+      third.startSeeking(last);
+    });
+    second.startSeeking(theirs);
+    // Released in its turn by the one that came while it took the scroller.
+    expect(theirs.release).toHaveBeenCalledOnce();
+    expect(last.release).not.toHaveBeenCalled();
+    expect(third.isTakenFrom(last)).toBe(false);
+    expect(second.isTakenFrom(theirs)).toBe(true);
+  });
+});
+
 describe("Scroller.isTakenFrom", () => {
   test("a list that has sought keeps the scroller from the other, also once it has arrived", () => {
     const [first, second] = shared();
