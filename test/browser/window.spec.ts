@@ -486,6 +486,31 @@ test("rows that are forms warn when they are only loaded", async ({ page }) => {
   expect(warnings[0]).toContain("form");
 });
 
+test("rows that are forms warn when they come after a comment", async ({ page }) => {
+  const { list } = await openList(page, { tags: ["div", "form"] });
+  const warnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.text().startsWith("turbo-virtual-list: ")) warnings.push(message.text());
+  });
+  await page.evaluate(() => {
+    const old = document.querySelector<TurboVirtualListElement>("#list")!;
+    const fresh = old.cloneNode(true) as HTMLElement;
+    fresh.querySelector("#rows")!.replaceChildren();
+    const server = old.source!;
+    old.replaceWith(fresh);
+    document.querySelector<TurboVirtualListElement>("#list")!.source = {
+      async load(request) {
+        const page = await server.load(request);
+        const rows = page.rows.map((row) => ({ ...row, html: `<!-- a row -->\n${row.html}` }));
+        return { ...page, rows };
+      },
+    };
+  });
+  await expect(list.locator("#rows > form").first()).toBeAttached();
+  await expect.poll(() => warnings.length).toBe(1);
+  expect(warnings[0]).toContain("form");
+});
+
 test("rows that are forms warn when a refresh brings them", async ({ page }) => {
   const { admin, refresh } = await openList(page, { tags: ["div", "form"] });
   const warnings: string[] = [];

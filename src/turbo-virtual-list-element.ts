@@ -21,6 +21,12 @@ import { Scroller } from "./scroller.ts";
 import { StaleList } from "./stale-list.ts";
 import { connectTurbo, onTurboIdle, requestRefresh } from "./turbo-adapter.ts";
 
+/**
+ * HTML of a row that is a form: its one element, after whatever white space and comments
+ * a source has before it. By the text, as it is asked of every row of every page.
+ */
+const FORM_ROW = /^(?:\s+|<!--[\s\S]*?-->)*<form[\s/>]/i;
+
 /** The rows that a run left in its list, and where they were then. */
 interface LeftRows {
   list: HTMLElement;
@@ -708,7 +714,7 @@ export class TurboVirtualListElement extends HTMLElement {
       ? checkedSource(() => this.#customSource!, validateRowMarkup)
       : this.#httpSource!;
     const page = await source.load(asked);
-    if (page.rows.some(({ html }) => /^\s*<form[\s>]/i.test(html))) this.#warnOfForm();
+    if (page.rows.some(({ html }) => FORM_ROW.test(html))) this.#warnOfForm();
     return page;
   }
 
