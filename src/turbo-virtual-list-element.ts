@@ -506,7 +506,10 @@ export class TurboVirtualListElement extends HTMLElement {
       onGivenUp: (isOverdue) => {
         // The reveal there is by then is of the run after this one.
         if (signal.aborted) return;
-        if (isOverdue) this.#position.endWait();
+        // The time is up for whatever reveal the stale list kept waiting, also one that is
+        // on its way to a row: a refresh that is still under way moves nobody for it.
+        if (isOverdue && this.#pages.isStale) this.#position.release();
+        else if (isOverdue) this.#position.endWait();
         else this.#position.settleHopeless();
       },
       // A listener can take the element out, which ends this run.
@@ -611,12 +614,11 @@ export class TurboVirtualListElement extends HTMLElement {
       isConfirmed: (key) => this.#pages.isConfirmed(key),
       isUnavailable: (key) => this.#pages.unavailable(key),
       isHopeless: (key) =>
-        // A call of `refresh()` can put a stale list right as well. Not the refresh that
-        // the list asked for itself: the time that it is allowed ends a reveal, whatever
-        // it is still doing.
+        // A refresh that is under way can put a stale list right as well, whoever began
+        // it: a call of `refresh()`, or an order that a script states.
         this.#pages.isHopeless(
           key,
-          staleList.isBeingRefreshed || (this.#pages.isStale && this.#refresh.isCalled),
+          staleList.isBeingRefreshed || (this.#pages.isStale && this.#refresh.isUnderWay),
         ) ||
         // Nothing that the list has can be gone by until `retry()` has found its rows.
         this.#refresh.hasFailed ||

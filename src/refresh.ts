@@ -209,11 +209,6 @@ export class Refresh {
     return this.#before !== null || this.#direct !== null;
   }
 
-  /** Whether a call of `refresh()` is under way: one that the application made itself. */
-  get isCalled(): boolean {
-    return this.#direct !== null && this.isUnderWay;
-  }
-
   /**
    * Whether an order waits to take over, and nothing is being done for it: until a row is
    * let go of, or until `retry()`. No page comes for the list as it is meanwhile.

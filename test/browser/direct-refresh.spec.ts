@@ -1015,6 +1015,76 @@ test.describe("a reveal and a refresh() that is under way", () => {
     await expect(row("row-900")).toBeInViewport();
   });
 
+  test("a reveal in a stale list waits for an order that the host states, and goes by what it brings", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { list, row } = fixture;
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      let version = "newer";
+      let isHeld = false;
+      const lookups: string[][] = [];
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const original = host.version!;
+      let isNewer = false;
+      // From its first lookup on the source is of a list at another version.
+      host.source = {
+        async load(request) {
+          const answer = await server.load(request);
+          return isNewer ? { ...answer, version } : answer;
+        },
+        async locate(request) {
+          isNewer = true;
+          lookups.push([...request.keys]);
+          if (isHeld) await held;
+          return { ...(await server.locate!(request)), version };
+        },
+      };
+      await frames(5);
+      // Nothing refreshes the list: the reveal that finds it stale has nothing to wait for.
+      const first = await host.reveal("row-900");
+      const before = { first: first?.id ?? null, stale: host.stale, version: host.version };
+      // A script states the order that the source is of by now. No `recover`, no `refresh()`.
+      host
+        .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+        .setAttribute("data-turbo-virtual-pin", "");
+      const asked = lookups.length;
+      isHeld = true;
+      version = "b";
+      host.setAttribute("version", "b");
+      while (lookups.length === asked) await frames(1);
+      const revealed = host.reveal("row-900");
+      let isSettled = false;
+      void revealed.then(() => (isSettled = true));
+      await frames(5);
+      const wasPending = !isSettled;
+      release();
+      const found = await revealed;
+      return {
+        before: { ...before, version: before.version === original },
+        wasPending,
+        found: found?.id ?? null,
+        stale: host.stale,
+        version: host.version,
+      };
+    });
+    expect(result).toEqual({
+      before: { first: null, stale: true, version: true },
+      wasPending: true,
+      found: "row-900",
+      stale: false,
+      version: "b",
+    });
+    await expect(row("row-900")).toBeInViewport();
+  });
+
   test("a reveal that finds the list stale while refresh() reads ends when that read fails", async ({
     page,
   }) => {
