@@ -166,8 +166,10 @@ export class TurboVirtualListElement extends HTMLElement {
   /**
    * Whether the list is known to be out of date. True from when a page of rows does not fit
    * the list's `count` and `version`, also when `turbo-virtual:stale` is not fired for it
-   * again. False once a refresh brings another `version`, or once a page requested after
-   * a refresh fits. So after a refresh of your own it tells whether that has helped.
+   * again. False once a refresh brings another `version`. After one that brings the same,
+   * false only once what showed the list to be out of date has been asked again and fits:
+   * that page or that lookup, and no other. So after a refresh of your own it tells
+   * whether that has helped.
    */
   get stale(): boolean {
     return this.#running !== null && this.#pages.isStale;
