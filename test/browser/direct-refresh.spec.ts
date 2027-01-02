@@ -2835,3 +2835,231 @@ test.describe("what a listener does as a refresh gives way or ends", () => {
     ]);
   });
 });
+
+test.describe("an order that ends or waits, and what the host states meanwhile", () => {
+  test("a host that cannot be read leaves what a listener states as the order before it ends", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const lookups: AbortSignal[] = [];
+      host.source = {
+        load: (request) => server.load(request),
+        locate(request) {
+          lookups.push(request.signal);
+          return new Promise(() => {});
+        },
+      };
+      await frames(5);
+      // Another order, which waits to hear where a pinned row is.
+      host
+        .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+        .setAttribute("data-turbo-virtual-pin", "");
+      const count = host.getAttribute("count")!;
+      host.setAttribute("version", "b");
+      while (lookups.length === 0) await frames(1);
+      let heard = 0;
+      // Whoever hears that the lookup is given up states an order of their own.
+      lookups.at(-1)!.addEventListener(
+        "abort",
+        () => {
+          heard++;
+          host.setAttribute("count", count);
+          host.setAttribute("version", "later");
+        },
+        { once: true },
+      );
+      host.setAttribute("count", "many");
+      await frames(3);
+      return {
+        heard,
+        count: host.getAttribute("count") === count,
+        version: host.getAttribute("version"),
+      };
+    });
+    // Not put back to what the list has: that order is still to be acted on.
+    expect(result).toEqual({ heard: 1, count: true, version: "later" });
+  });
+
+  test("a refresh() that could not find its pinned row leaves what a listener states as its read ends", async ({
+    page,
+  }) => {
+    const { list, admin } = await openList(page, cards);
+    // The row that is pinned below: no page near the reader has it after this.
+    await admin("move", { from: 1, to: 6000 });
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const reads: AbortSignal[] = [];
+      let lookups = 0;
+      host.source = {
+        load(request) {
+          reads.push(request.signal);
+          return server.load(request);
+        },
+        locate() {
+          lookups++;
+          // The call's lookups fail; whatever is asked after them is not answered.
+          if (lookups <= 2) return Promise.reject(new Error("no lookup"));
+          return new Promise(() => {});
+        },
+      };
+      await frames(5);
+      host
+        .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+        .setAttribute("data-turbo-virtual-pin", "");
+      const before = reads.length;
+      const call = host.refresh();
+      let heard = 0;
+      // Whoever hears that the read of the call has ended states an order of their own.
+      reads[before]!.addEventListener(
+        "abort",
+        () => {
+          heard++;
+          host.setAttribute("version", "later");
+        },
+        { once: true },
+      );
+      const { status } = await call;
+      await frames(3);
+      return { status, heard, version: host.getAttribute("version") };
+    });
+    expect(result).toEqual({ status: "failed", heard: 1, version: "later" });
+  });
+
+  for (const when of ["as it is told", "a microtask after it is told"] as const) {
+    test(`an order that is stated again as its lookups fail, ${when}, is looked up again`, async ({
+      page,
+    }) => {
+      const { list } = await openList(page, cards);
+      const result = await list.evaluate(async (host: TurboVirtualListElement, later) => {
+        const server = host.source!;
+        const frames = async (count: number) => {
+          for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+        };
+        let lookups = 0;
+        host.source = {
+          load: (request) => server.load(request),
+          locate() {
+            lookups++;
+            if (lookups <= 2) return Promise.reject(new Error("no lookup"));
+            return new Promise(() => {});
+          },
+        };
+        await frames(5);
+        host
+          .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+          .setAttribute("data-turbo-virtual-pin", "");
+        let told = 0;
+        const again = () => host.setAttribute("version", "b");
+        const isTold = new Promise<void>((resolve) => {
+          // Told that the rows could not be looked up, the application states the order
+          // again: before the refresh has that failure on record.
+          host.addEventListener(
+            "turbo-virtual:locate-error",
+            () => {
+              told++;
+              if (later) queueMicrotask(again);
+              else again();
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        again();
+        await isTold;
+        await frames(10);
+        return { told, lookups, version: host.getAttribute("version") };
+      }, when !== "as it is told");
+      // A refresh anew, as the README has it: the source is asked again, and the host
+      // still states that order.
+      expect(result).toEqual({ told: 1, lookups: 3, version: "b" });
+    });
+  }
+
+  test("an order asks nothing more once a listener has had the host state another as its pages are given up", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const pending: AbortSignal[] = [];
+      const lookups: string[] = [];
+      let hangs = false;
+      host.source = {
+        load(request) {
+          if (!hangs) return server.load(request);
+          pending.push(request.signal);
+          return new Promise(() => {});
+        },
+        locate() {
+          lookups.push(host.getAttribute("version")!);
+          return new Promise(() => {});
+        },
+      };
+      await frames(5);
+      host
+        .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+        .setAttribute("data-turbo-virtual-pin", "");
+      // A page on its way, which an order that has to wait gives up.
+      hangs = true;
+      host.scrollTop = 40_000;
+      for (let frame = 0; frame < 60 && pending.length === 0; frame++) await frames(1);
+      let heard = 0;
+      pending[0]!.addEventListener(
+        "abort",
+        () => {
+          heard++;
+          host.setAttribute("version", "c");
+        },
+        { once: true },
+      );
+      host.setAttribute("version", "b");
+      await frames(5);
+      return { heard, lookups };
+    });
+    // Only the order that the host states in the end looks its pinned row up.
+    expect(result).toEqual({ heard: 1, lookups: ["c"] });
+  });
+
+  test("a reveal is not refused while the host states again an order that waited", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, { ...cards, locate: false });
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      await frames(5);
+      // An order that waits for a pinned row to be let go of: nothing can look it up.
+      host
+        .querySelectorAll("[data-turbo-virtual-list] > [id]")[1]!
+        .setAttribute("data-turbo-virtual-pin", "");
+      host.setAttribute("version", "b");
+      await frames(5);
+      const waiting = await Promise.race([host.reveal("row-900"), frames(3).then(() => "pending")]);
+      // Stated again with the means to look rows up, and a reveal in the same turn.
+      host.setAttribute("locate", "");
+      host.setAttribute("version", "b");
+      const revealed = host.reveal("row-900");
+      const first = await Promise.race([
+        revealed,
+        (async () => {
+          for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+          return "pending";
+        })(),
+      ]);
+      return { waiting, first };
+    });
+    expect(result).toEqual({ waiting: null, first: "pending" });
+  });
+});

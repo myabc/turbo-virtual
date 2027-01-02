@@ -133,6 +133,11 @@ interface Proposal extends HostProposal {
    * host states then decides whether it goes on.
    */
   isSuspended: boolean;
+  /**
+   * Whether the host has stated this order again while a lookup for it was on its way.
+   * One that turns out to have failed is then of the refresh before, and is made anew.
+   */
+  isRestated: boolean;
   /** Ends what is under way for it. */
   abort: AbortController;
 }
@@ -184,6 +189,9 @@ export class Refresh {
       this.#drop();
       this.#finish(direct, "superseded");
     }
+    // An order that waits is looked at again once the host is done, and does not count
+    // as waiting until then. Only one that waits: nothing else is being done for it.
+    if (this.#proposal?.blocked) this.#proposal.isSuspended = true;
     this.#before ??= this.#capture();
   }
 
@@ -422,13 +430,18 @@ export class Refresh {
   reject(): void {
     // The host is being changed again: what it states now is for that change to tell, and
     // is not taken back here.
-    const isChanging = this.#isBatchOpen && !this.#ignoresBatch;
+    const wasChanging = this.#isBatchOpen && !this.#ignoresBatch;
     const before = this.#before;
     const ended = this.#proposal;
     const staged = this.#staged;
     this.#end(ended);
+    // Asked only now: ending the order gives its lookups up, and whoever hears of that
+    // can have the host state another, which is then the later of the two.
+    const isChanging = this.#isBatchOpen && !this.#ignoresBatch;
     if (!isChanging) this.#options.reflect();
-    else if (!this.#direct) {
+    // What was noted for a change that had begun before. One that has begun since has
+    // noted its own.
+    else if (wasChanging && !this.#direct) {
       this.#before ??= before;
       // The list element that has come with that change is not of the order that ends.
       if (staged !== ended?.list) this.#staged ??= staged;
@@ -487,13 +500,16 @@ export class Refresh {
       if (host.offset !== null) Object.assign(previous, host);
       // Whatever is under way for it goes on; one that waits may have what it lacked, and
       // one whose lookup failed asks again, as it is a refresh anew.
-      if (previous.blocked === "failed") {
+      // So too where the host began to state this before the failure was on record.
+      if (previous.hasFailed) {
         previous.hasFailed = false;
         previous.asked.clear();
       }
       // So does one that stopped short while the host was stating this: it is still the
       // order to change to.
       if (previous.blocked || previous.isSuspended) void this.#advance(previous);
+      // A lookup that is on its way can have failed already, with nobody here told yet.
+      else previous.isRestated = true;
       return;
     }
     previous?.abort.abort();
@@ -517,6 +533,7 @@ export class Refresh {
       hasFailed: false,
       blocked: null,
       isSuspended: false,
+      isRestated: false,
       abort: new AbortController(),
     };
     this.#proposal = proposal;
@@ -738,6 +755,7 @@ export class Refresh {
       hasFailed: false,
       blocked: null,
       isSuspended: false,
+      isRestated: false,
       abort: new AbortController(),
     };
     this.#proposal = proposal;
@@ -792,6 +810,9 @@ export class Refresh {
       // That gives requests up, and whoever hears of it can start a refresh that counts
       // instead: what waits on that one is not this order's to end.
       if (!this.#isCurrent(proposal)) return;
+      // Or can have the host state an order again: this one gives up nothing that waits
+      // on it, which that order may bring.
+      if (this.#yields(proposal)) return;
       if (result.status === "deferred") {
         proposal.blocked = proposal.hasFailed ? "failed" : "deferred";
         if (!proposal.hasFailed) {
@@ -808,6 +829,9 @@ export class Refresh {
         // The call has an answer to give: it could not find what must not be lost.
         if (call) this.#finish(call, "failed");
         if (!this.#isCurrent(proposal)) return;
+        // Whoever heard that the read of the call has ended can have the host state an
+        // order, which is not taken back.
+        if (this.#yields(proposal)) return;
         reflect();
         // Whoever waits for this refresh has nothing to wait for.
         this.#options.staleList.abandoned();
@@ -815,6 +839,7 @@ export class Refresh {
         return;
       }
       for (const key of result.keys) proposal.asked.add(key);
+      proposal.isRestated = false;
       const target = { order: proposal.order, version: proposal.version };
       // oxlint-disable-next-line no-await-in-loop -- one batch at a time, each for what the last left open
       const answer = await pages.locate(result.keys, proposal.abort.signal, {
@@ -833,6 +858,9 @@ export class Refresh {
       }
       if (answer.status === "located") {
         for (const key of answer.missing) proposal.missing.add(key);
+      } else if (answer.status === "failed" && proposal.isRestated) {
+        // Stated again since it was asked: a refresh anew, which asks again.
+        for (const key of result.keys) proposal.asked.delete(key);
       } else if (answer.status === "failed") {
         proposal.hasFailed = true;
       } else if (answer.status === "inconsistent") {
