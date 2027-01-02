@@ -480,6 +480,37 @@ test("a src changed as the old list ends takes nothing that a morph brought for 
   await expect(page.locator("#rows .t", { hasText: "of another list" })).toHaveCount(0);
 });
 
+test("a src changed as the list takes its new attributes takes no rows that a morph brought", async ({
+  page,
+}) => {
+  const { list } = await openList(page, { tags: ["list-rows", "div"] });
+  await nameList(page);
+  await page.evaluate(() => {
+    // A list element of the application's own, which answers a change of its class.
+    customElements.define(
+      "list-rows",
+      class extends HTMLElement {
+        static observedAttributes = ["class"];
+
+        attributeChangedCallback(_name: string, _old: string | null, value: string | null) {
+          // Not the copy that the morph is made from, which is in no document.
+          if (!this.isConnected || value !== "of-another") return;
+          const host = this.closest("turbo-virtual-list")!;
+          const src = host.getAttribute("src")!;
+          if (src.includes("third=1")) return;
+          if (!src.includes("other=1")) throw new Error("named before the host has another src");
+          host.setAttribute("src", `${src}&third=1`);
+        }
+      },
+    );
+  });
+  await morphToAnother(list);
+  await expect(list).toHaveAttribute("src", /other=1&third=1/);
+  await expectOpenedAtStart(page);
+  await expectRealRows(page);
+  await expect(page.locator("#rows .t", { hasText: "of another list" })).toHaveCount(0);
+});
+
 test("a morph to another src leaves out what cannot be a row", async ({ page }) => {
   const { list } = await openList(page);
   const before = await place(page);

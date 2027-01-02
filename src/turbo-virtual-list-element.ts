@@ -931,11 +931,16 @@ export class TurboVirtualListElement extends HTMLElement {
     if (this.getAttribute("src") !== this.#broughtFor) refresh.forget();
     // An element put back in the turn of a morph starts before it has acted on the morph.
     else if (this.#brought) refresh.receive(this.#brought);
-    const { staged } = refresh;
     // A reader who has not come to the list yet, or has just begun it, is not moved.
     this.#returnsToStart ||= !this.#wasAtEdge;
     // First: what came can be a copy of a rendered list, and have its marks.
-    if (staged) this.#renderer.adoptAttributes(staged);
+    if (refresh.staged) {
+      this.#renderer.adoptAttributes(refresh.staged);
+      // A list element of the application's own can answer a change of its attributes,
+      // and set yet another `src`: the rows that came are not of that one either.
+      if (this.getAttribute("src") !== this.#broughtFor) refresh.forget();
+    }
+    const { staged } = refresh;
     this.#renderer.clear();
     // What comes in is a slice at the offset that the host has now.
     this.#renderer.unmark();
