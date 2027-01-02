@@ -76,8 +76,9 @@ export class Scroller {
    * takes the reader to be.
    */
   moveBy(delta: number): void {
-    if (this.#element) this.#element.scrollTop += delta;
-    else window.scrollBy({ top: delta, behavior: "instant" });
+    // Not by `scrollTop`, which goes by the scroller's `scroll-behavior`: positions on the
+    // way would read as the reader's.
+    (this.#element ?? window).scrollBy({ top: delta, behavior: "instant" });
     this.noteListScroll();
   }
 

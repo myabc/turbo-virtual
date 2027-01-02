@@ -111,3 +111,24 @@ describe("Scroller.isTakenFrom", () => {
     expect(first.isTakenFrom(mine)).toBe(false);
   });
 });
+
+describe("Scroller.moveBy", () => {
+  test("moves an element at once, whatever scroll-behavior it has", () => {
+    vi.stubGlobal("document", { documentElement: {}, body: {} });
+    const element = {
+      scrollTop: 100,
+      scrollBy: vi.fn(({ top }: ScrollToOptions) => {
+        element.scrollTop += top!;
+      }),
+    };
+    const host = {
+      getAttribute: () => "#scroller",
+      closest: () => element,
+    } as unknown as HTMLElement;
+    const scroller = Scroller.of(host);
+    scroller.moveBy(40);
+    expect(element.scrollBy).toHaveBeenCalledWith({ top: 40, behavior: "instant" });
+    expect(scroller.offset).toBe(140);
+    expect(scroller.isWhereListPutIt).toBe(true);
+  });
+});
