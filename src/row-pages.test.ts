@@ -878,11 +878,60 @@ describe("RowPages check that something else gets in the way of", () => {
     return all;
   };
 
+  test("a check that is held back is not made until whoever holds it lets go", async () => {
+    const { pages, requests } = await checking();
+    const holder = {};
+    pages.holdChecks(holder);
+    const asked = requests.length;
+    pages.startChecks();
+    pages.retry();
+    expect(requests).toHaveLength(asked);
+    pages.releaseChecks(holder);
+    pages.startChecks();
+    expect(requests.slice(asked).map(({ offset }) => offset)).toEqual([20]);
+  });
+
+  test("a check that two hold back is made when both have let go", async () => {
+    const { pages, requests } = await checking();
+    const [first, second] = [{}, {}];
+    pages.holdChecks(first);
+    pages.holdChecks(second);
+    const asked = requests.length;
+    pages.releaseChecks(first);
+    pages.startChecks();
+    expect(requests).toHaveLength(asked);
+    // Letting go twice counts once.
+    pages.releaseChecks(first);
+    pages.startChecks();
+    expect(requests).toHaveLength(asked);
+    pages.releaseChecks(second);
+    pages.startChecks();
+    expect(requests).toHaveLength(asked + 1);
+  });
+
+  test("a check that failed is asked for with retry() once nobody holds it back", async () => {
+    const { pages, requests, answers, arrive, settled } = setup();
+    await arrive(20, page(20, { version: "v8" }));
+    restate(pages);
+    answers.push(new Error("no page"));
+    pages.startChecks();
+    await settled();
+    expect(pages.staleness?.isOwed).toBe(true);
+    const holder = {};
+    pages.holdChecks(holder);
+    const asked = requests.length;
+    pages.retry();
+    expect(requests).toHaveLength(asked);
+    pages.releaseChecks(holder);
+    pages.startChecks();
+    expect(requests.slice(asked).map(({ offset }) => offset)).toEqual([20]);
+  });
+
   test("a check that is held back is owed by the time its request is given up", async () => {
     const { pages, requests } = await checking();
     const owed: Array<boolean | undefined> = [];
     requests.at(-1)!.signal.addEventListener("abort", () => owed.push(pages.staleness?.isOwed));
-    pages.holdChecks();
+    pages.holdChecks({});
     // Whoever is told can end the run, and the one that follows is to ask again.
     expect(owed).toEqual([true]);
   });
@@ -1065,7 +1114,8 @@ describe("RowPages check that something else gets in the way of", () => {
   test("is held for a refresh that reads the list anew, and made again when told to", async () => {
     const { pages, requests, pending } = await checking();
     const first = requests.at(-1)!;
-    pages.holdChecks();
+    const holder = {};
+    pages.holdChecks(holder);
     expect(first.signal.aborted).toBe(true);
     pending.at(-1)!.resolve(page(20));
     await Promise.resolve();
@@ -1073,6 +1123,7 @@ describe("RowPages check that something else gets in the way of", () => {
     expect(pages.isStale).toBe(true);
     // Not refuted: it is still to be asked.
     expect(pages.isRefuted).toBe(false);
+    pages.releaseChecks(holder);
     pages.startChecks();
     expect(requests.at(-1)).not.toBe(first);
     pending.at(-1)!.resolve(page(20));

@@ -281,20 +281,18 @@ export class Refresh {
     const isInBatch = this.#isBatchOpen;
     const hadHost = this.#before !== null && previous === null;
     this.#generation++;
+    // Before anyone is told, as the call itself is: whoever listens can change the host
+    // once more, which is then part of what this call leaves behind.
+    if (isInBatch) this.#ignoresBatch = true;
     // In place before anyone is told: whoever listens finds this call the one that counts,
     // and one that they make then is the later of the two.
     this.#drop(call);
-    if (isInBatch) this.#ignoresBatch = true;
     if (previous) this.#finish(previous, "superseded");
     // What a morph or a script had stated counts for nothing now, whichever call it is
     // that goes on. Not what whoever was just told has stated since: that is a change of
     // its own, later than this call, and the host is left to say it.
     if (hadHost && !isInBatch && !this.#isBatchOpen && !signal.aborted) reflect();
-    if (!this.#isLive(call)) return result;
-    // What is asked again of the list as it is waits for what this call brings: it is
-    // made once more when the call has taken over or has come to nothing.
-    this.#options.pages.holdChecks();
-    // Whoever was told that it is given up can have called `refresh()` in turn.
+    // Whoever was told of any of that can have called `refresh()` in turn.
     if (!this.#isLive(call)) return result;
     if (isInBatch) {
       // Not before the host is done changing.
@@ -573,11 +571,17 @@ export class Refresh {
     this.#direct = next;
     this.#invalidated = new Set();
     this.#defer(false);
+    // What is asked again of the list as it is waits for what the call brings, from
+    // before anyone is told and before the pages are asked once more: nothing is asked
+    // between two refreshes. The call lets go as it ends, whoever ends it, and so holds
+    // nothing once it has ended.
+    if (next) pages.holdChecks(next);
     proposal?.abort.abort();
     const wasPaused = pages.isPaused;
     if (wasPaused) pages.resume();
-    // What a call of `refresh()` had held back is asked again of the list as it is,
-    // unless another call takes over, or the element stops.
+    // What a host refresh had left to ask is asked of the list as it is, unless a call
+    // takes over, which holds it back, or the element stops. What a call had held back
+    // is asked as the call ends.
     else if (!next && !this.#isStopping) pages.startChecks();
     // Not while another refresh takes over from this one: whoever waits then waits for it.
     // Which one does is known only once the caller is done.
@@ -597,10 +601,16 @@ export class Refresh {
     if (this.#direct === call) this.#direct = null;
     call.resolve({ status });
     // Only its own: a later call can have reserved the same page meanwhile.
+    const { pages } = this.#options;
     if (call.offset !== null && this.#reader === call) {
       this.#reader = null;
-      this.#options.pages.release(call.offset);
+      pages.release(call.offset);
     }
+    // Only now that its page is anyone's again: what the call held back is asked of the
+    // list as it is. Not where the call has taken over, which asks once the order is on
+    // record; nor where another call goes on, or the element stops.
+    pages.releaseChecks(call);
+    if (status !== "committed" && this.#direct === null && !this.#isStopping) pages.startChecks();
     if (status !== "committed") call.abort.abort();
   }
 

@@ -114,6 +114,11 @@ export class RowPages {
    * knows by it whether the asking that they would end is still the one they began with.
    */
   #checkId = 0;
+  /**
+   * Who holds the asking again back: each a refresh that reads the list anew, for as long
+   * as it does. Nothing is asked again while there is one.
+   */
+  readonly #holders = new Set<object>();
   /** The offsets of the pages that are asked again, and have not answered. */
   readonly #checkPages = new Set<number>();
   /** Ends the lookup that is made again; null when none is. */
@@ -566,17 +571,34 @@ export class RowPages {
     this.#paused = { promise, resolve };
     // What was asked again is given up with the rest, and is asked once more should the
     // list stay as it is.
-    this.holdChecks();
+    this.#giveUpCheck();
     this.#loader.reset();
     this.#retireLookups();
   }
 
   /**
-   * Gives up asking again for what is in dispute, for a refresh that is about to read
-   * the list anew: what it brings comes first. Asked once more by
-   * {@link RowPages.startChecks}, should the list stay as it is.
+   * Holds back asking again for what is in dispute, for a refresh that reads the list
+   * anew: what it brings comes first. What is asked by now is given up, and nothing is
+   * asked, by {@link RowPages.startChecks} or after `retry()`, until `holder` has
+   * {@link RowPages.releaseChecks let go} and nobody else holds.
+   *
+   * @param holder - Whoever reads: what lets go again.
    */
-  holdChecks(): void {
+  holdChecks(holder: object): void {
+    this.#holders.add(holder);
+    this.#giveUpCheck();
+  }
+
+  /**
+   * Ends {@link RowPages.holdChecks} for `holder`. Nothing is asked here: the caller has
+   * {@link RowPages.startChecks} do that, once everything else is in place.
+   */
+  releaseChecks(holder: object): void {
+    this.#holders.delete(holder);
+  }
+
+  /** Gives up what is asked again by now. It is due once more. */
+  #giveUpCheck(): void {
     if (this.#check !== "active") return;
     abortAll(this.#endCheck("due"));
   }
@@ -605,6 +627,7 @@ export class RowPages {
    * known when the list went stale, shows the list to be up to date. One that contradicts
    * again leaves the list stale, for another refresh; one that fails can be asked for
    * with `retry()`. No other page can stand in for it, nor a request from before.
+   * Nothing is asked while a refresh {@link RowPages.holdChecks holds} it back.
    *
    * Pages are asked for as any page is, so that a row that is invalidated meanwhile, a
    * refresh that reads the page, and whoever ends the requests of the list all count for
@@ -612,7 +635,8 @@ export class RowPages {
    */
   startChecks(): void {
     const dispute = this.#dispute;
-    if (this.#check !== "due" || this.#paused || !dispute || dispute.kind === "host") return;
+    if (this.#check !== "due" || this.#paused || this.#holders.size > 0) return;
+    if (!dispute || dispute.kind === "host") return;
     this.#check = "active";
     this.#checkId++;
     if (dispute.kind === "lookup") {
