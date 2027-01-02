@@ -752,31 +752,39 @@ test("a refresh whose pages state one version with two counts takes nothing over
   const draft = fixture.row(pinned).locator("input");
   await draft.fill("unsent");
   const field = await draft.elementHandle();
-  await admin("append");
-  await watchEvents(page);
-  const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+  // In place before the list changes, and left to read what the list asks of it: a
+  // render that asks for a page between the reads of the refresh would be counted.
+  await list.evaluate(async (host: TurboVirtualListElement) => {
     const server = host.source!;
-    let reads = 0;
-    let version = "";
+    const probe = { isCounting: false, reads: 0, version: "" };
+    Object.assign(host, { probe });
     host.source = {
       async load(request) {
         const first = await server.load(request);
+        if (!probe.isCounting) return first;
         // Each is a page as a page has to be. The first has 21 rows under its version,
         // and those after it have none under the same.
-        if (++reads === 1) return first;
-        version = first.version;
-        return { count: 0, version, offset: request.offset, rows: [] };
+        if (++probe.reads === 1) return first;
+        probe.version = first.version;
+        return { count: 0, version: probe.version, offset: request.offset, rows: [] };
       },
       // And a lookup that goes by the last of them: no row is in a list of none.
       locate: ({ keys }) =>
         Promise.resolve({
           count: 0,
-          version,
+          version: probe.version,
           positions: keys.map((key) => ({ key, missing: true as const })),
         }),
     };
+    for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+  });
+  await admin("append");
+  await watchEvents(page);
+  const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const { probe } = host as unknown as { probe: { isCounting: boolean; reads: number } };
+    probe.isCounting = true;
     const { status } = await host.refresh();
-    return { status, reads, stale: host.stale };
+    return { status, reads: probe.reads, stale: host.stale };
   });
   expect(result).toEqual({ status: "failed", reads: 3, stale: true });
   expect(await eventNames(page)).toEqual(["stale"]);
