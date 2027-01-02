@@ -467,23 +467,53 @@ test.describe("a lookup of more keys than fit in one URL", () => {
     });
   }
 
-  test("hands on two parts with different rows at one index, for the list to refuse", async ({
+  /** As `hits`, with the first row of them at the index that a row of the first part has. */
+  const colliding = (keys: string[]) =>
+    keys.map((key, at) => hit(key, at === 0 ? 1000 : indexOf(key))).join("");
+
+  test("is contradicted when two parts have different rows at one index", async ({ page }) => {
+    const { error, locations } = await locate(page, { locate: "", keys: many }, (asked, nth) =>
+      answer(nth === 2 ? colliding(asked.keys) : hits(asked.keys)),
+    );
+    expect(locations).toBeUndefined();
+    expect(error).toMatchObject({ isMarked: true, reason: "rows" });
+  });
+
+  test("is contradicted for its rows under any version that its parts agree on", async ({
     page,
   }) => {
+    const other = 'count="10003" version="v8"';
+    const { error, locations } = await locate(page, { locate: "", keys: many }, (asked, nth) =>
+      answer(nth === 2 ? colliding(asked.keys) : hits(asked.keys), other),
+    );
+    // The source does not know which version the list has.
+    expect(locations).toBeUndefined();
+    expect(error).toMatchObject({ isMarked: true, reason: "rows" });
+  });
+
+  test("is contradicted for its versions before its rows", async ({ page }) => {
     const { error, locations } = await locate(page, { locate: "", keys: many }, (asked, nth) =>
       nth === 2
-        ? answer(asked.keys.map((key, at) => hit(key, at === 0 ? 1000 : indexOf(key))).join(""))
+        ? answer(colliding(asked.keys), 'count="10003" version="v8"')
         : answer(hits(asked.keys)),
     );
+    expect(locations).toBeUndefined();
+    expect(error).toMatchObject({ isMarked: true, reason: "version" });
+  });
+
+  test("may miss rows in more than one part", async ({ page }) => {
+    const { error, locations } = await locate(page, { locate: "", keys: many }, (asked) =>
+      answer(asked.keys.map((key, at) => (at === 0 ? miss(key) : hit(key, indexOf(key)))).join("")),
+    );
     expect(error).toBeUndefined();
-    const at = locations!.positions.filter((position) => position.index === 1000);
-    expect(at).toHaveLength(2);
+    expect(locations!.positions).toHaveLength(many.length);
+    expect(locations!.positions.filter(({ missing }) => missing).length).toBeGreaterThan(3);
   });
 
   test("a part that is malformed is that, whatever the others disagree about", async ({ page }) => {
     const { error } = await locate(page, { locate: "", keys: many }, (asked, nth) =>
       nth === 2
-        ? answer(hits(asked.keys), 'count="10003" version="v8"')
+        ? answer(colliding(asked.keys), 'count="10003" version="v8"')
         : nth === 3
           ? answer(hits(asked.keys.slice(1)))
           : answer(hits(asked.keys)),

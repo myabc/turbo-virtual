@@ -1,5 +1,10 @@
 import { readLocations, readPage } from "./list-markup.ts";
-import { InconsistentLookupError, type LocateRequest, type Locations } from "./locations.ts";
+import {
+  InconsistentLookupError,
+  type LocateRequest,
+  type Locations,
+  sharesIndex,
+} from "./locations.ts";
 import type { Page, PageRequest, PageSource } from "./page-loader.ts";
 
 /** The query parameters that the source sets, and takes out of any URL it is given. */
@@ -156,8 +161,12 @@ async function locateAt(where: URL, request: LocateRequest): Promise<Locations> 
     throw new InconsistentLookupError("version");
   }
   if (rest.some((part) => part.count !== first.count)) throw new InconsistentLookupError("rows");
-  // Two rows at one index, in one part or across them, are for whoever knows the version
-  // that was asked of: under another one, that is what the answer is to be refused for.
+  const { count, version } = first;
   const positions = answers.flatMap((part) => part.positions);
-  return { count: first.count, version: first.version, positions };
+  const locations: Locations = { count, version, positions };
+  // Parts of one order cannot have two rows at one index. An answer in one part is left
+  // for whoever knows the version that was asked of: under another one, that is what the
+  // answer is to be refused for.
+  if (rest.length > 0 && sharesIndex(locations)) throw new InconsistentLookupError("rows");
+  return locations;
 }
