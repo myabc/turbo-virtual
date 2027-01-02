@@ -758,10 +758,15 @@ test("a refresh whose pages state one version with two counts takes nothing over
     const server = host.source!;
     const probe = { isCounting: false, reads: 0, version: "" };
     Object.assign(host, { probe });
+    let asked = 0;
+    let answered = 0;
     host.source = {
       async load(request) {
-        const first = await server.load(request);
-        if (!probe.isCounting) return first;
+        // By when it is asked: what was asked before the refresh is not of it.
+        const isCounted = probe.isCounting;
+        asked++;
+        const first = await server.load(request).finally(() => answered++);
+        if (!isCounted) return first;
         // Each is a page as a page has to be. The first has 21 rows under its version,
         // and those after it have none under the same.
         if (++probe.reads === 1) return first;
@@ -776,7 +781,12 @@ test("a refresh whose pages state one version with two counts takes nothing over
           positions: keys.map((key) => ({ key, missing: true as const })),
         }),
     };
-    for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+    // Until the list has what it wanted of the new source, and wants no more.
+    for (let quiet = 0; quiet < 5;) {
+      // oxlint-disable-next-line no-await-in-loop -- one frame after the other
+      await new Promise(requestAnimationFrame);
+      quiet = asked > 0 && asked === answered ? quiet + 1 : 0;
+    }
   });
   await admin("append");
   await watchEvents(page);
@@ -1351,10 +1361,17 @@ test.describe("an order whose rows are looked up as the host states an order aga
         next.removeAttribute("style");
         next.className = "of-c";
         version = "c";
+        const taken = new Promise<void>((resolve) => {
+          host.addEventListener("turbo-virtual:refreshed", (event) => {
+            if ((event as CustomEvent<{ version: string }>).detail.version === "c") resolve();
+          });
+        });
         morphs(host, host.cloneNode(false) as Element);
         host.setAttribute("version", "c");
         morphs(rows, next);
-        await frames(10);
+        // Its rows are looked up as well: by when the source answers, not by frames.
+        await taken;
+        await frames(2);
         return { version: host.version, stale: host.stale, className: rows.className };
       }, hops);
       expect(result).toEqual({ version: "c", stale: false, className: "of-c" });
