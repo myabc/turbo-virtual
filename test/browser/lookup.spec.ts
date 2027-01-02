@@ -495,3 +495,30 @@ test.describe("a lookup of more keys than fit in one URL", () => {
     expect(aborted).toBe(requests.length);
   });
 });
+
+test("a bare locate asks where the pages come from, whatever the base of the page is by then", async ({
+  page,
+}) => {
+  const { list } = await openList(page, { n: 10_003, pageSize: 20, locate: true });
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith("rows")) asked.push(url.pathname);
+  });
+  // As a page states it that lies beside its rows.
+  await list.evaluate((host) => {
+    host.setAttribute("src", host.getAttribute("src")!.replace(/^\//, ""));
+  });
+  await expect.poll(() => asked.length).toBeGreaterThan(0);
+  await expect(list.locator("#rows > [id]").first()).toBeAttached();
+  const found = await list.evaluate(async (host: HTMLElement & { reveal: Reveal }) => {
+    const base = document.createElement("base");
+    base.href = "/elsewhere/";
+    document.head.append(base);
+    return (await host.reveal("row-9000"))?.id ?? null;
+  });
+  expect(found).toBe("row-9000");
+  expect([...new Set(asked)]).toEqual(["/rows"]);
+});
+
+type Reveal = (key: string) => Promise<HTMLElement | null>;

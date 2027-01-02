@@ -687,18 +687,22 @@ export class TurboVirtualListElement extends HTMLElement {
 
   /**
    * The list's own source for `src`. It looks rows up where the `locate` attribute says
-   * at the time of each lookup, and all parts of that lookup there; without the attribute
-   * it has no `locate` at all, so that whoever wraps it can tell.
+   * at the time of each lookup, and all parts of that lookup there: without a value where
+   * the pages come from, else at that URL, as the document resolves it then. Without the
+   * attribute it has no `locate` at all, so that whoever wraps it can tell.
    */
   #hostSource(src: string): HttpPageSource {
-    const source = new HttpPageSource(src);
+    // Resolved once, for pages and for a `locate` without a value alike: what the base of
+    // the document is by the time of a lookup has nothing to say about where the rows are.
+    const pages = new URL(src, document.baseURI);
+    const source = new HttpPageSource(pages);
     Object.defineProperty(source, "locate", {
       configurable: true,
       enumerable: true,
       get: (): PageSource["locate"] => {
         const locate = this.getAttribute("locate");
         if (locate === null) return undefined;
-        return (request) => new HttpPageSource(src, { locate }).locate!(request);
+        return (request) => new HttpPageSource(pages, { locate }).locate!(request);
       },
     });
     return source;
