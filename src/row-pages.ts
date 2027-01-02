@@ -36,6 +36,11 @@ export interface RowPagesOptions {
    * let go of, and has to change nothing.
    */
   protectedKeys?(): Iterable<string>;
+  /**
+   * Why the list was out of date when the run before this one ended, for the same list:
+   * it still is, and whoever was to hear of it has heard. Nothing is told again.
+   */
+  stale?: Staleness | null;
   /** Called when a page has brought rows, after any `onStale` for it, or has failed. */
   onChange(): void;
   /**
@@ -87,6 +92,12 @@ export class RowPages {
     this.#pageSize = pageSize;
     this.#order = new SparseOrder(count);
     this.#version = version;
+    if (options.stale) {
+      this.#isStale = true;
+      this.#isReported = true;
+      this.#staleReason = options.stale.reason;
+      this.#dispute = options.stale.dispute;
+    }
     this.#loader = new PageLoader({
       source,
       pageSize,
@@ -611,14 +622,6 @@ export class RowPages {
   get staleness(): Staleness | null {
     if (!this.#isStale) return null;
     return { reason: this.#staleReason, dispute: this.#dispute ?? { kind: "host" } };
-  }
-
-  /**
-   * Takes up a list that was out of date when its last run ended: it still is, and
-   * whoever listens in this run is told.
-   */
-  resumeStale({ reason, dispute }: Staleness): void {
-    this.#reportStale(reason, dispute);
   }
 
   /** The list is up to date as far as anyone knows: nothing is in dispute. */

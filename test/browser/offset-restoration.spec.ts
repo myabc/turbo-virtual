@@ -192,6 +192,88 @@ test("a host that was out of date when it left is so when it comes back, with it
   expect(await isSameDraft(input, draft)).toBe("unsent draft");
 });
 
+test.describe("a host that is out of date and is moved", () => {
+  /** Makes the list stale for its version, and counts how often it says so from then on. */
+  async function openStale(page: Page) {
+    const fixture = await openList(page, cards);
+    const { admin, list } = fixture;
+    await list.evaluate((host) => {
+      Object.assign(window, { staleEvents: 0 });
+      host.addEventListener("turbo-virtual:stale", () => {
+        (window as unknown as { staleEvents: number }).staleEvents++;
+      });
+    });
+    await admin("move", { from: 100, to: 9500 });
+    await scrollTo(list, 2000);
+    await expect
+      .poll(() => list.evaluate((host: TurboVirtualListElement) => host.stale))
+      .toBe(true);
+    return fixture;
+  }
+  const told = (page: Page) =>
+    page.evaluate(() => (window as unknown as { staleEvents: number }).staleEvents);
+
+  test("is out of date as soon as it is back, and does not say so again", async ({ page }) => {
+    const { list } = await openStale(page);
+    const atOnce = await list.evaluate((host: TurboVirtualListElement) => {
+      host.parentElement!.append(host);
+      const once = host.stale;
+      // And once more before anything else runs.
+      host.parentElement!.append(host);
+      return [once, host.stale];
+    });
+    expect(atOnce).toEqual([true, true]);
+    await frames(page, 10);
+    expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(true);
+    expect(await told(page)).toBe(1);
+  });
+
+  test("takes the order that it states as it comes back, without a word of the old one", async ({
+    page,
+  }) => {
+    const { admin, list } = await openStale(page);
+    const { version } = await admin("state");
+    await list.evaluate((host: TurboVirtualListElement, version) => {
+      const parent = host.parentElement!;
+      host.remove();
+      host.setAttribute("version", version);
+      parent.append(host);
+    }, version);
+    await expect
+      .poll(() => list.evaluate((host: TurboVirtualListElement) => [host.version, host.stale]))
+      .toEqual([version, false]);
+    expect(await told(page)).toBe(1);
+  });
+});
+
+test("a host that comes back stating what cannot be a list is as it was when it left", async ({
+  page,
+}) => {
+  const fixture = await openWithDraft(page);
+  const { list, input } = fixture;
+  const draft = await input.elementHandle();
+  const errors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+    const before = [host.count, host.version];
+    const parent = host.parentElement!;
+    const top = host.scrollTop;
+    host.remove();
+    // More rows than a list can be laid out with.
+    host.setAttribute("count", "100000001");
+    parent.append(host);
+    host.scrollTop = top;
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    const after = [host.count, host.version];
+    return { same: String(before) === String(after), states: host.getAttribute("count") };
+  });
+  expect(result).toEqual({ same: true, states: "10003" });
+  expect(await isSameDraft(input, draft)).toBe("unsent draft");
+  expect(errors).toHaveLength(1);
+});
+
 test("a copy of the host knows nothing of where the rows of the original were", async ({
   page,
 }) => {

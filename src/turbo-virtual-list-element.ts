@@ -406,7 +406,11 @@ export class TurboVirtualListElement extends HTMLElement {
       return;
     }
     if (this.#src !== null && this.getAttribute("src") !== this.#src) this.#dropOldList();
-    const markup = this.#attempt(() => this.#readMarkup());
+    const markup =
+      this.#attempt(() => this.#readMarkup()) ??
+      // What the host states cannot be a list: it is refused as any such order is, and
+      // the list that this element has just left is taken up as it was.
+      (this.#statesLeft() ? this.#attempt(() => this.#readMarkup()) : null);
     if (!markup) return;
     const { list, scroller, renderer, pin, src, inline, kept } = markup;
     // The same list put back: it is as it was when it was taken out, whatever the host
@@ -479,6 +483,8 @@ export class TurboVirtualListElement extends HTMLElement {
       count,
       version,
       protectedKeys: () => this.#protectedKeys(),
+      // Out of date as it was when it was taken out, from the first render on.
+      stale: resumed?.stale,
       onChange: () => this.#window.render(),
       onStale: (reason) => staleList.found({ reason }),
       onError: (offset, error) => reportLoadError(this, { offset, error }),
@@ -632,13 +638,6 @@ export class TurboVirtualListElement extends HTMLElement {
     if (signal.aborted) return;
     this.#pins.observe(signal);
     void this.#locateUnplaced();
-    const stale = resumed?.stale;
-    if (stale) {
-      // Not while the list starts: whoever hears of it can take the list out.
-      queueMicrotask(() => {
-        if (!signal.aborted) this.#pages.resumeStale(stale);
-      });
-    }
     if (isChanged) this.#refreshStarting();
   }
 
@@ -707,6 +706,25 @@ export class TurboVirtualListElement extends HTMLElement {
   }
 
   /**
+   * Has the host say again what the list had when the run before this one left it, when
+   * it is still that list. Answers whether it is.
+   */
+  #statesLeft(): boolean {
+    const left = this.#left;
+    if (!left || left.list !== this.#findList() || left.src !== this.getAttribute("src")) {
+      return false;
+    }
+    this.#isReflecting = true;
+    try {
+      this.setAttribute("count", String(left.count));
+      this.setAttribute("version", left.version);
+    } finally {
+      this.#isReflecting = false;
+    }
+    return true;
+  }
+
+  /**
    * Shows the rows that were kept without a place, as far as the order says by now where
    * they go: the render that follows mounts each at its index, the very element. One that
    * is no longer pinned, or was taken out of the list, is nothing to keep any more.
@@ -770,8 +788,8 @@ export class TurboVirtualListElement extends HTMLElement {
   }
 
   /**
-   * Notes where the rows are that stay in the list as the run ends. Nothing of a list that
-   * is known to be out of date: where its rows are is in doubt.
+   * Notes where the rows are that stay in the list as the run ends, and why the list is
+   * out of date when it is: a run that takes the same list up again goes on from there.
    */
   #leave(): LeftRows | null {
     const pages = this.#pages;
