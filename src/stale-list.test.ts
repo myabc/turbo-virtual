@@ -19,6 +19,7 @@ function setup({ recovers = true } = {}) {
   const givenUp: boolean[] = [];
   /** For each of those calls, whether it was for the time that the refresh has taken. */
   const overdue: boolean[] = [];
+  const run = new AbortController();
   const list = new StaleList({
     isStale: () => is.stale,
     isReconciling: () => is.reconciling,
@@ -30,9 +31,12 @@ function setup({ recovers = true } = {}) {
     recovers: () => is.recovering,
     onIdle,
     requestRefresh,
+    signal: run.signal,
   });
   return {
     list,
+    /** Ends the run of the element that the list belongs to. */
+    end: () => run.abort(),
     is,
     report,
     onIdle,
@@ -216,9 +220,9 @@ describe("StaleList", () => {
       requestRefresh.mockReturnValue("impossible");
       find();
       expect(list.isBeingRefreshed).toBe(false);
-      expect(givenUp).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
       vi.advanceTimersByTime(PATIENCE);
-      expect(givenUp).toEqual([false]);
+      expect(givenUp).toEqual([]);
     });
 
     test("is over once it has been applied", () => {
@@ -231,6 +235,8 @@ describe("StaleList", () => {
       idle();
       expect(requestRefresh).toHaveBeenCalledTimes(1);
       expect(givenUp).toEqual([]);
+      // The list is still stale: what showed that is asked again, for which there is no
+      // other deadline.
       vi.advanceTimersByTime(PATIENCE);
       expect(givenUp).toEqual([false]);
     });
@@ -355,6 +361,47 @@ describe("StaleList", () => {
       });
       find();
       expect(report).toHaveBeenCalledTimes(2);
+    });
+
+    test.each<[string, (list: ReturnType<typeof setup>) => void]>([
+      ["is still to be asked for", ({ find }) => find()],
+      [
+        "is under way",
+        ({ start, find }) => {
+          start();
+          find();
+        },
+      ],
+      [
+        "has been applied",
+        ({ start, find, list }) => {
+          start();
+          find();
+          list.refreshed();
+        },
+      ],
+    ])("are off once the run has ended, while the refresh %s", (_name, until) => {
+      const all = setup();
+      until(all);
+      expect(vi.getTimerCount()).toBe(1);
+      all.end();
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(PATIENCE);
+      expect(all.givenUp).toEqual([]);
+    });
+
+    test("are off when asking for the refresh ends the run", () => {
+      const { requestRefresh, givenUp, find, end } = setup();
+      requestRefresh.mockImplementation(() => {
+        expect(vi.getTimerCount()).toBe(1);
+        end();
+        return "busy";
+      });
+      find();
+      expect(requestRefresh).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(PATIENCE);
+      expect(givenUp).toEqual([]);
     });
   });
 

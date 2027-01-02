@@ -37,6 +37,8 @@ export interface StaleListOptions {
   onIdle(idle: () => void): void;
   /** Asks for a refresh. */
   requestRefresh(): RefreshRequest;
+  /** Aborts when the run ends that the list is of. Nothing is given up after that. */
+  signal: AbortSignal;
 }
 
 /**
@@ -61,6 +63,7 @@ export class StaleList {
 
   constructor(options: StaleListOptions) {
     this.#options = options;
+    options.signal.addEventListener("abort", () => clearTimeout(this.#timer));
     this.recoverChanged();
   }
 
@@ -96,7 +99,10 @@ export class StaleList {
     this.#request();
   }
 
-  /** Call when a refresh has been applied, whoever asked for it. */
+  /**
+   * Call when a refresh has been applied, whoever asked for it. Its time goes on: the list
+   * can still be stale, with what showed that asked again, which has no other deadline.
+   */
   refreshed(): void {
     if (this.#isRequested && !(this.#options.isStale() && this.#isCanceled)) this.#refresh = "none";
   }
@@ -138,7 +144,12 @@ export class StaleList {
 
   #request(): void {
     const outcome = this.#options.requestRefresh();
-    if (outcome === "impossible") this.#refresh = "none";
-    else this.#refresh = outcome === "busy" ? "owed" : outcome;
+    if (outcome !== "impossible") {
+      this.#refresh = outcome === "busy" ? "owed" : outcome;
+      return;
+    }
+    this.#refresh = "none";
+    // None is waited for, so none is given up later either.
+    clearTimeout(this.#timer);
   }
 }

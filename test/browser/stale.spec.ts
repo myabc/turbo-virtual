@@ -1121,6 +1121,43 @@ test("a reveal does not wait for a busy Turbo without end", async ({ page }) => 
   expect(requests).toEqual(["/other"]);
 });
 
+test("the time that a list allowed a refresh does not end a reveal of the list after it", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const fixture = await openRecovering(page);
+  const { list } = fixture;
+  await watch(page);
+  const now = () => page.evaluate(() => Date.now());
+  // Turbo is busy for as long as the test takes, so neither list is refreshed.
+  const { held, release } = await holdNext(page, "/other");
+  await page.evaluate(() => window.Turbo.visit("/other"));
+  await held;
+  await goStale(page, fixture);
+  const firstIsStale = await now();
+  await page.clock.runFor(6000);
+  // Another list, in the same element, and out of date in its turn.
+  const secondStarts = await now();
+  await list.evaluate((host) => host.setAttribute("src", `${host.getAttribute("src")}&other=1`));
+  await expect.poll(() => seen(page)).toEqual([STALE_VERSION, STALE_VERSION]);
+  // Kept in the page, so that what is read of it is never late.
+  const reveal = await list.evaluateHandle((host: TurboVirtualListElement) => {
+    const outcome: { answer: string | null } = { answer: "pending" };
+    void host.reveal("row-265").then((row) => (outcome.answer = row?.id ?? null));
+    return outcome;
+  });
+  const answer = () => reveal.evaluate((outcome) => outcome.answer);
+  expect(await answer()).toBe("pending");
+  await page.clock.runFor(firstIsStale + 10_500 - (await now()));
+  // The time of the first list is up, and that of the second is not.
+  expect(await answer()).toBe("pending");
+  expect((await now()) - secondStarts).toBeLessThan(10_000);
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(true);
+  await page.clock.runFor(10_000);
+  expect(await answer()).toBeNull();
+  release();
+});
+
 /** Hides the list, or shows it again. Not by its `style`, which a refresh takes away. */
 const hide = (page: Page, hidden = true) =>
   page.evaluate((hidden) => {

@@ -499,6 +499,8 @@ export class TurboVirtualListElement extends HTMLElement {
       isReconciling: () => this.#refresh.isUnderWay,
       // Not by a render, which a hidden list does without.
       onGivenUp: (isOverdue) => {
+        // The reveal there is by then is of the run after this one.
+        if (signal.aborted) return;
         if (isOverdue) this.#position.endWait();
         else this.#position.settleHopeless();
       },
@@ -507,6 +509,7 @@ export class TurboVirtualListElement extends HTMLElement {
       recovers: () => this.getAttribute("recover") === "auto",
       onIdle: (idle) => onTurboIdle(this, idle, signal),
       requestRefresh: () => requestRefresh(this),
+      signal,
     }));
     const locator = () => this.#locator();
     this.#pages = new RowPages({
