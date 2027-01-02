@@ -1,5 +1,10 @@
 import { expect, type Page, test } from "@playwright/test";
-import type { PageSource, RefreshResult, TurboVirtualListElement } from "../../src/index.ts";
+import type {
+  Page as RowsPage,
+  PageSource,
+  RefreshResult,
+  TurboVirtualListElement,
+} from "../../src/index.ts";
 import { expectPlace, type Fixture, goTo, type ListOptions, openList } from "./helpers.ts";
 
 const cards: ListOptions = { n: 10_003, pageSize: 20, heightProfile: "uniform", locate: true };
@@ -780,6 +785,84 @@ test("a refresh whose pages state one version with two counts takes nothing over
   expect(await draft.evaluate((input, field) => input === field, field)).toBe(true);
   await expect(draft).toHaveValue("unsent");
 });
+
+for (const { name, reads, later } of [
+  {
+    name: "and then another version",
+    reads: 3,
+    // The second page has none under the version of the first, the third none under another.
+    later: (reads: number, first: RowsPage, offset: number): RowsPage => ({
+      count: 0,
+      version: reads === 2 ? first.version : "another",
+      offset,
+      rows: [],
+    }),
+  },
+  {
+    name: "with one row in two places",
+    reads: 2,
+    later: (_reads: number, first: RowsPage, offset: number): RowsPage => ({
+      count: first.count,
+      version: first.version,
+      offset,
+      rows: [first.rows[0]!],
+    }),
+  },
+]) {
+  test(`a refresh whose pages contradict each other under one version, ${name}, takes nothing over`, async ({
+    page,
+  }) => {
+    const fixture = await openList(page, { kind: "thread", n: 20, pageSize: 20 });
+    const { admin, list } = fixture;
+    const before = await committed(list);
+    const pinned = await list.evaluate((host) => {
+      const rows = host.querySelectorAll("[data-turbo-virtual-list] > [id]");
+      const last = rows[rows.length - 1]!;
+      last.setAttribute("data-turbo-virtual-pin", "");
+      return last.id;
+    });
+    const draft = fixture.row(pinned).locator("input");
+    await draft.fill("unsent");
+    const field = await draft.elementHandle();
+    await admin("append");
+    await watchEvents(page);
+    const result = await list.evaluate(async (host: TurboVirtualListElement, later) => {
+      const server = host.source!;
+      // oxlint-disable-next-line no-implied-eval -- a function of the test, brought over as text
+      const answer = new Function(`return (${later})`)() as (
+        reads: number,
+        first: RowsPage,
+        offset: number,
+      ) => RowsPage;
+      let reads = 0;
+      let isRefreshing = false;
+      host.source = {
+        async load(request) {
+          // Whatever the list asks for as its source is set is as it is, and so is the
+          // first page of the refresh. Those after it go by the page that starts the list.
+          if (!isRefreshing || ++reads === 1) return server.load(request);
+          return answer(reads, await server.load({ ...request, offset: 0 }), request.offset);
+        },
+        // Whatever is asked: gone, by the version that is stated last.
+        locate: ({ keys }) =>
+          Promise.resolve({
+            count: 0,
+            version: "another",
+            positions: keys.map((key) => ({ key, missing: true as const })),
+          }),
+      };
+      for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+      isRefreshing = true;
+      const { status } = await host.refresh();
+      return { status, stale: host.stale, reads };
+    }, later.toString());
+    expect(result).toEqual({ status: "failed", stale: true, reads });
+    expect(await eventNames(page)).toEqual(["stale"]);
+    expect(await committed(list)).toEqual(before);
+    expect(await draft.evaluate((input, field) => input === field, field)).toBe(true);
+    await expect(draft).toHaveValue("unsent");
+  });
+}
 
 test.describe("what showed the list to be out of date is asked again", () => {
   /**

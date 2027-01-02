@@ -11,7 +11,7 @@ import {
 } from "./preservation.ts";
 import type { ReaderPosition } from "./reader-position.ts";
 import { keyOf } from "./renderer.ts";
-import type { SparseOrder } from "./row-order.ts";
+import { OrderConflict, type SparseOrder } from "./row-order.ts";
 import type { RowPages } from "./row-pages.ts";
 import type { RowWindow } from "./row-window.ts";
 import type { Scroller } from "./scroller.ts";
@@ -598,8 +598,13 @@ export class Refresh {
     try {
       // One version names one list: pages that state it with different counts cannot all
       // be right, and the last of them is no better than those before it.
-      const differs = passed.some(
-        (earlier) => earlier.version === page.version && earlier.count !== page.count,
+      // Any two of them: what one call was told is of one source at one time, and a
+      // version that comes after does not make up for two that could not both be.
+      const read = [...passed, page];
+      const differs = read.some((one, at) =>
+        read
+          .slice(at + 1)
+          .some(({ version, count }) => version === one.version && count !== one.count),
       );
       if (differs) pages.dispute("rows", "direct", page.offset);
       order = differs
@@ -612,7 +617,9 @@ export class Refresh {
       }
     } catch (error) {
       order = null;
-      onError(offset, error);
+      // A row in two places under one version is as little one list as two counts are.
+      if (error instanceof OrderConflict) pages.dispute("rows", "direct", page.offset);
+      else onError(offset, error);
     }
     if (!this.#isLive(call)) return;
     if (!order) {
