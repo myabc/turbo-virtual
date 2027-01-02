@@ -542,3 +542,29 @@ for (const scroller of ["html", "body"] as const) {
     expect((await mountedKeys(page)).length).toBeLessThanOrEqual(40);
   });
 }
+
+test("rows that the server gives a data-index of their own are a slice as any other", async ({
+  page,
+}) => {
+  await page.route(
+    (url) => url.pathname === "/",
+    async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replaceAll('<li id="', '<li data-index="mine" id="');
+      await route.fulfill({ response, body });
+    },
+  );
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/rows") asked.push(url.search);
+  });
+  const { list, row } = await openList(page);
+  await expect(row("row-1")).toHaveAttribute("data-index", "0");
+  await page.evaluate(async () => {
+    for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+  });
+  // Known from the markup, as the rows of any list are: nothing is asked for them.
+  expect(asked).toEqual([]);
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.count)).toBeGreaterThan(0);
+});

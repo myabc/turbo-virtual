@@ -983,11 +983,10 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#warnOfForms(list.children);
     // What a renderer has left in a list is no slice: rows between those that stayed are
     // missing, and the host's offset is that of the markup it first had.
+    // Told by what is the list's own to set. Not by `data-index`, which a row of the page
+    // can have for its own ends before the list has put its own there.
     const isRendered =
-      renderer.isMarked ||
-      [...list.children].some(
-        (row) => renderer.isPlaceholder(row) || row.hasAttribute("data-index"),
-      );
+      renderer.isMarked || [...list.children].some((row) => renderer.isPlaceholder(row));
     const inline = isRendered || this.#startsWithoutSlice ? null : readInline(this, list);
     const attributes = this.#readAttributes();
     // Only now: a host that cannot be read yet is tried again, for the same list.
