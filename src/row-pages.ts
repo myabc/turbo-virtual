@@ -109,6 +109,11 @@ export class RowPages {
    * and `owed` when it has failed, for `retry()` to have it asked once more.
    */
   #check: "none" | "due" | "active" | "owed" = "none";
+  /**
+   * Goes up whenever asking again begins or ends: whoever has told a listener in between
+   * knows by it whether the asking that they would end is still the one they began with.
+   */
+  #checkId = 0;
   /** The offsets of the pages that are asked again, and have not answered. */
   readonly #checkPages = new Set<number>();
   /** Ends the lookup that is made again; null when none is. */
@@ -141,10 +146,15 @@ export class RowPages {
       source,
       pageSize,
       onPage: (offset, page, excluded) => {
+        const check = this.#checkId;
         const fits = this.commitPage(page, excluded);
+        // Whoever was told that the list is stale can have begun to ask again, of another
+        // source: that asking is not what this page has an answer to.
+        const isSame = this.#checkId === check;
         // A page that is not asked again and does not fit ends the asking all the same.
         const isChecked =
-          this.#pageChecked(offset, fits ? "fits" : "contradicts") || (!fits && this.#refute());
+          isSame &&
+          (this.#pageChecked(offset, fits ? "fits" : "contradicts") || (!fits && this.#refute()));
         // Last, so that nobody acts on the rows before it is known whether they fit.
         options.onChange();
         if (isChecked) options.onChecked?.();
@@ -392,7 +402,7 @@ export class RowPages {
     this.#refused.clear();
     // Whatever was asked again was asked before this order was stated. Its lookup is
     // given up with the rest, by the caller.
-    this.#endCheck(detached);
+    detached.push(...this.#endCheck());
     if (!isSame) {
       detached.push(this.#lookups);
       this.#lookups = new AbortController();
@@ -568,8 +578,7 @@ export class RowPages {
    */
   holdChecks(): void {
     if (this.#check !== "active") return;
-    this.#endCheck();
-    this.#check = "due";
+    abortAll(this.#endCheck("due"));
   }
 
   /** Has the source asked again after {@link RowPages.pause}. The caller renders. */
@@ -605,6 +614,7 @@ export class RowPages {
     const dispute = this.#dispute;
     if (this.#check !== "due" || this.#paused || !dispute || dispute.kind === "host") return;
     this.#check = "active";
+    this.#checkId++;
     if (dispute.kind === "lookup") {
       void this.#checkByLookup(dispute.keys);
       return;
@@ -614,13 +624,16 @@ export class RowPages {
     // was in dispute can be the count, which only the source can state again.
     const first = this.pageOf(dispute.offset);
     const end = Math.min(dispute.offset + Math.max(1, dispute.limit), this.#order.size);
+    const given: AbortController[] = [];
     for (let offset = first; offset === first || offset < end; offset += this.#pageSize) {
       this.#checkPages.add(offset);
       this.#refused.delete(offset);
       // Nothing that was asked before counts.
-      this.#loader.supersede(offset);
+      const request = this.#loader.detach(offset);
+      if (request) given.push(request);
     }
     this.want(this.#wanted);
+    abortAll(given);
   }
 
   /** Takes note of a page that has come or failed, and answers whether that ends a check. */
@@ -632,8 +645,7 @@ export class RowPages {
       this.#settleDispute();
       return true;
     }
-    this.#endCheck();
-    if (outcome === "failed") this.#check = "owed";
+    abortAll(this.#endCheck(outcome === "failed" ? "owed" : "none"));
     return true;
   }
 
@@ -645,7 +657,7 @@ export class RowPages {
     if (result.status === "located") this.#settleDispute();
     // Again what cannot be: only another refresh helps. Anything else can be asked again,
     // also nobody being there to ask for now.
-    else this.#check = result.status === "inconsistent" ? "none" : "owed";
+    else abortAll(this.#endCheck(result.status === "inconsistent" ? "none" : "owed"));
     this.#options.onChecked?.(result.status === "located" ? result.missing : []);
     this.#options.onChange();
   }
@@ -653,18 +665,23 @@ export class RowPages {
   /**
    * Gives up the asking again that is under way. What is in dispute stays so.
    *
-   * @param detached - Takes the controller of a lookup, for the caller to abort once all
-   * else is in place. Without it the lookup is given up here.
+   * @param next - How far the asking has come from here on.
+   * @returns The controllers of what was asked: requests for pages, and a lookup. None of
+   * them is delivered any more. The caller aborts them once everything else is in place,
+   * as whoever listens can call back in.
    */
-  #endCheck(detached?: AbortController[]): void {
-    const pages = [...this.#checkPages];
+  #endCheck(next: "none" | "due" | "owed" = "none"): AbortController[] {
+    const given: AbortController[] = [];
+    for (const offset of this.#checkPages) {
+      const request = this.#loader.detach(offset);
+      if (request) given.push(request);
+    }
     this.#checkPages.clear();
-    const lookup = this.#checkLookup;
+    if (this.#checkLookup) given.push(this.#checkLookup);
     this.#checkLookup = null;
-    this.#check = "none";
-    for (const offset of pages) this.#loader.supersede(offset);
-    if (detached && lookup) detached.push(lookup);
-    else lookup?.abort();
+    this.#check = next;
+    this.#checkId++;
+    return given;
   }
 
   /**
@@ -676,7 +693,7 @@ export class RowPages {
    */
   #refute(): boolean {
     if (!this.#isStale || this.#check !== "active") return false;
-    this.#endCheck();
+    abortAll(this.#endCheck());
     return true;
   }
 
@@ -738,12 +755,6 @@ export class RowPages {
     for (const key of keys) this.#cache.evicted(key);
   }
 
-  /** Keeps all HTML for display, but requests it again when wanted. */
-  #markStale(): void {
-    this.#cache.markAllStale();
-    this.#forgetRequests();
-  }
-
   /** Gives up the lookups that are under way: their answers count for nothing. */
   #retireLookups(): void {
     const lookups = this.#lookups;
@@ -768,13 +779,15 @@ export class RowPages {
     keys: readonly string[],
     positions: readonly RowLocation[] = [],
   ): LookupResult {
+    const check = this.#checkId;
     this.#reportStale(reason, () => ({
       kind: "lookup",
       keys,
       known: this.#contradictedBy(positions),
     }));
     // Also the lookup that is itself the asking again, which then has no more to say.
-    if (this.#refute()) {
+    // Not an asking that whoever was told of this has begun since, of another source.
+    if (this.#checkId === check && this.#refute()) {
       this.#options.onChecked?.();
       this.#options.onChange();
     }
@@ -787,14 +800,20 @@ export class RowPages {
    */
   sourceChanged(): void {
     const isDisputed = this.#isStale && this.#dispute !== null && this.#dispute.kind !== "host";
-    this.#endCheck();
-    this.#retireLookups();
-    this.#markStale();
+    // All that was under way is taken off first and given up last. Whoever hears of that
+    // can bring yet another source: what is asked of it is then not among what is given
+    // up here.
+    const given = this.#endCheck(isDisputed ? "due" : "none");
+    const lookups = this.#lookups;
+    this.#lookups = new AbortController();
+    this.#cache.markAllStale();
+    given.push(...this.#loader.detachAll());
+    this.#refused.clear();
     // What a page or a lookup had wrong is for the new source to answer. Not what the
     // host stated: that is as wrong as it was.
-    if (!isDisputed) return;
-    this.#check = "due";
-    this.startChecks();
+    if (isDisputed) this.startChecks();
+    lookups.abort();
+    abortAll(given);
   }
 
   /**
@@ -843,7 +862,7 @@ export class RowPages {
 
   /** Aborts all requests, for pages and for positions, and forgets what earlier answers lacked. */
   reset(): void {
-    this.#endCheck();
+    abortAll(this.#endCheck());
     this.#forgetRequests();
     this.#retireLookups();
   }
@@ -879,10 +898,11 @@ export class RowPages {
 
   /** The list is up to date as far as anyone knows: nothing is in dispute. */
   #settleDispute(): void {
-    this.#endCheck();
+    const given = this.#endCheck();
     this.#dispute = null;
     this.#isStale = false;
     this.#isReported = false;
+    abortAll(given);
   }
 
   /**
@@ -912,6 +932,11 @@ function ended(signal: AbortSignal): Promise<never> {
     if (signal.aborted) end();
     else signal.addEventListener("abort", end, { once: true });
   });
+}
+
+/** Aborts what was given up, once its owner has everything else in place. */
+function abortAll(controllers: readonly AbortController[]): void {
+  for (const controller of controllers) controller.abort();
 }
 
 function knownOf(dispute: Dispute): readonly KnownPosition[] {

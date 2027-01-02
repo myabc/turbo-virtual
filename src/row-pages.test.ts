@@ -878,6 +878,103 @@ describe("RowPages check that something else gets in the way of", () => {
     return all;
   };
 
+  test("a check that is held back is owed by the time its request is given up", async () => {
+    const { pages, requests } = await checking();
+    const owed: Array<boolean | undefined> = [];
+    requests.at(-1)!.signal.addEventListener("abort", () => owed.push(pages.staleness?.isOwed));
+    pages.holdChecks();
+    // Whoever is told can end the run, and the one that follows is to ask again.
+    expect(owed).toEqual([true]);
+  });
+
+  test("a check of two pages that ends leaves what a listener has asked of another source", async () => {
+    const calls: Array<{ request: PageRequest; fail: (error: Error) => void }> = [];
+    const pages = new RowPages({
+      source: {
+        load: (request) =>
+          new Promise<Page>((_resolve, fail) => {
+            calls.push({ request, fail });
+          }),
+      },
+      pageSize: PAGE_SIZE,
+      count: COUNT,
+      version: "v7",
+      stale: { reason: "rows", dispute: { kind: "page", offset: 30, limit: 30, known: [] } },
+      onChange: () => {},
+      onStale: () => {},
+      onError: () => {},
+    });
+    pages.sourceChanged();
+    expect(calls.map(({ request }) => request.offset)).toEqual([20, 40]);
+    // Whoever hears that the first is given up has the pages come from elsewhere.
+    calls[0]!.request.signal.addEventListener("abort", () => pages.sourceChanged());
+    calls[1]!.fail(new Error("no page"));
+    await vi.waitFor(() => expect(calls.length).toBeGreaterThan(2));
+    const asked = calls.slice(2);
+    expect(asked.map(({ request }) => request.offset)).toEqual([20, 40]);
+    expect(asked.map(({ request }) => request.signal.aborted)).toEqual([false, false]);
+    expect(pages.staleness?.isOwed).toBe(true);
+  });
+
+  test("another source that a listener brings while the source changes is asked, and answers", async () => {
+    const { pages, source, requests, pending, arrive, settled } = setup();
+    const lookups: AbortSignal[] = [];
+    source.locate = ({ signal }) => {
+      lookups.push(signal);
+      return new Promise(() => {});
+    };
+    void pages.locate(["row-700"]);
+    await arrive(20, page(20, { version: "v8" }));
+    // Whoever hears that the lookup is given up has the pages come from elsewhere again.
+    lookups[0]!.addEventListener("abort", () => pages.sourceChanged(), { once: true });
+    const asked = requests.length;
+    pages.sourceChanged();
+    const live = requests.slice(asked).filter(({ signal }) => !signal.aborted);
+    // Of the source that came last, and not given up with what the first had under way.
+    expect(live.map(({ offset }) => offset)).toEqual([20]);
+    expect(pages.isRefuted).toBe(false);
+    pending.at(-1)!.resolve(page(20));
+    await settled();
+    expect(pages.isStale).toBe(false);
+  });
+
+  test("a page that contradicts does not end the check that a listener has begun", async () => {
+    const { pages, requests, answers, onStale } = setup();
+    // Told that the list is stale, the application has the rows come from elsewhere.
+    onStale.mockImplementationOnce(() => pages.sourceChanged());
+    answers.push(page(20, { version: "v8" }));
+    pages.want([20]);
+    await vi.waitFor(() => expect(pages.isStale).toBe(true));
+    // The page is asked again of the new source, and that asking goes on.
+    const last = requests.at(-1)!;
+    expect(requests).toHaveLength(2);
+    expect(last.offset).toBe(20);
+    expect(last.signal.aborted).toBe(false);
+    expect(pages.isRefuted).toBe(false);
+  });
+
+  test("a lookup that contradicts does not end the check that a listener has begun", async () => {
+    const { pages, source, onStale } = setup();
+    const asked: AbortSignal[] = [];
+    source.locate = ({ signal }) => {
+      asked.push(signal);
+      if (asked.length > 1) return new Promise(() => {});
+      return Promise.resolve({
+        count: COUNT,
+        version: "v8",
+        positions: [{ key: "row-700", index: 5 }],
+      });
+    };
+    // Told that the list is stale, the application has the rows come from elsewhere.
+    onStale.mockImplementation(() => pages.sourceChanged());
+    await pages.locate(["row-700"]);
+    expect(pages.isStale).toBe(true);
+    // The lookup is asked again of the new source, and that asking goes on.
+    expect(asked).toHaveLength(2);
+    expect(asked[1]!.aborted).toBe(false);
+    expect(pages.isRefuted).toBe(false);
+  });
+
   test("a lookup that is asked again is given up by the caller, once the next order is in place", async () => {
     const { pages, source } = setup();
     source.locate = vi.fn<NonNullable<PageSource["locate"]>>().mockResolvedValue({
