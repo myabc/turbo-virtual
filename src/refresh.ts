@@ -81,6 +81,11 @@ export interface RefreshOptions {
    * tells of by itself: {@link Refresh.reconsider} is to be called when Pins change.
    */
   onDeferral: (waits: boolean) => void;
+  /**
+   * Called when the refresh that was under way has been taken over, has ended otherwise,
+   * or waits with nothing being done for it: as {@link Refresh.whenEnded} settles.
+   */
+  onEnded: () => void;
   /** Aborted when the element stops. */
   signal: AbortSignal;
 }
@@ -230,6 +235,7 @@ export class Refresh {
     const waiters = this.#waiters;
     this.#waiters = [];
     for (const wake of waiters) wake();
+    this.#options.onEnded();
   }
 
   /**

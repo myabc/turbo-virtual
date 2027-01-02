@@ -221,17 +221,8 @@ export class TurboVirtualListElement extends HTMLElement {
     if (pages.isStale) {
       // Out of date, and something is under way that can put it right: the reveal waits
       // for that. Nobody is moved to where a row is said to be meanwhile, known or not.
-      const revealed = position.reveal(key, options, ask);
-      // However a refresh ends, also one that nothing comes of: the reveal asks again,
-      // and ends when there is nothing left to wait for.
-      if (refresh.isUnderWay) {
-        void (async () => {
-          await refresh.whenEnded();
-          position.lookUpAgain();
-          position.settleHopeless();
-        })();
-      }
-      return revealed;
+      // However a refresh ends, the reveal asks again then: see `onEnded` of the refresh.
+      return position.reveal(key, options, ask);
     }
     if (isKnown) {
       const revealed = position.reveal(key, options);
@@ -612,7 +603,13 @@ export class TurboVirtualListElement extends HTMLElement {
       isConfirmed: (key) => this.#pages.isConfirmed(key),
       isUnavailable: (key) => this.#pages.unavailable(key),
       isHopeless: (key) =>
-        this.#pages.isHopeless(key, staleList.isBeingRefreshed) ||
+        // A call of `refresh()` that is reading can put a stale list right as well.
+        this.#pages.isHopeless(
+          key,
+          staleList.isBeingRefreshed || (this.#pages.isStale && this.#refresh.isUnderWay),
+        ) ||
+        // Nothing that the list has can be gone by until `retry()` has found its rows.
+        this.#refresh.hasFailed ||
         // No page comes while an order waits to take over.
         (this.#refresh.isBlocked && !this.#pages.holds(key)),
       onRevealEnd: () => this.#pages.prune(),
@@ -647,6 +644,15 @@ export class TurboVirtualListElement extends HTMLElement {
         if (waits) pinWatch.observe(list, { attributes: true, subtree: true });
         else pinWatch.disconnect();
       },
+      // However a refresh ends, also one that nothing comes of: a reveal that has found
+      // the list stale, before it began or while it was read, asks again, and ends when
+      // there is nothing left to wait for. Once whoever ended the refresh is done.
+      onEnded: () =>
+        queueMicrotask(() => {
+          if (signal.aborted) return;
+          this.#position.lookUpAgain();
+          this.#position.settleHopeless();
+        }),
       signal,
     });
     // Focus that moves tells of itself; a Pin that is set or taken off does not.

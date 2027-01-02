@@ -949,6 +949,166 @@ test("a refresh whose page has a row twice under the version that is held leaves
   expect(await committed(list)).toEqual(before);
 });
 
+test.describe("a reveal and a refresh() that is under way", () => {
+  test("a reveal in a stale list waits for the refresh() that is reading, and goes by what it brings", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { list, row } = fixture;
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const isPending = async (promise: Promise<unknown>) => {
+        let isSettled = false;
+        void promise.then(() => (isSettled = true));
+        await frames(5);
+        return !isSettled;
+      };
+      let isNewer = false;
+      let isHeld = false;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      // From its first lookup on the source is of a list at another version.
+      host.source = {
+        async load(request) {
+          const answer = await server.load(request);
+          if (isHeld) await held;
+          return isNewer ? { ...answer, version: "newer" } : answer;
+        },
+        async locate(request) {
+          isNewer = true;
+          return { ...(await server.locate!(request)), version: "newer" };
+        },
+      };
+      await frames(5);
+      // Nothing refreshes the list: the reveal that finds it stale has nothing to wait for.
+      const first = await host.reveal("row-900");
+      const before = { first: first?.id ?? null, stale: host.stale };
+      isHeld = true;
+      const refreshed = host.refresh();
+      const revealed = host.reveal("row-900");
+      const wasPending = await isPending(revealed);
+      release();
+      const { status } = await refreshed;
+      const found = await revealed;
+      return { before, wasPending, status, found: found?.id ?? null, stale: host.stale };
+    });
+    expect(result).toEqual({
+      before: { first: null, stale: true },
+      wasPending: true,
+      status: "committed",
+      found: "row-900",
+      stale: false,
+    });
+    await expect(row("row-900")).toBeInViewport();
+  });
+
+  test("a reveal that finds the list stale while refresh() reads ends when that read fails", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { list } = fixture;
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      let isHeld = false;
+      let fail!: () => void;
+      const held = new Promise<never>((_resolve, reject) => {
+        fail = () => reject(new Error("The page could not be read"));
+      });
+      const lookups: string[][] = [];
+      host.source = {
+        load: (request) => (isHeld ? held : server.load(request)),
+        async locate(request) {
+          lookups.push([...request.keys]);
+          return { ...(await server.locate!(request)), version: "another" };
+        },
+      };
+      await frames(5);
+      const wasStale = host.stale;
+      isHeld = true;
+      const refreshed = host.refresh();
+      const revealed = host.reveal("row-900");
+      let isSettled = false;
+      void revealed.then(() => (isSettled = true));
+      while (lookups.length === 0) await frames(1);
+      await frames(3);
+      const during = { stale: host.stale };
+      fail();
+      const { status } = await refreshed;
+      await frames(10);
+      return { wasStale, during, status, isSettled, stale: host.stale, lookups: lookups.length };
+    });
+    expect(result).toEqual({
+      wasStale: false,
+      during: { stale: true },
+      status: "failed",
+      // Nothing is left that could say where the row is.
+      isSettled: true,
+      stale: true,
+      lookups: 1,
+    });
+  });
+
+  test("a reveal of a row that a hidden list holds ends when an order that waits cannot find its rows", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { list } = fixture;
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      const rows = [...host.querySelectorAll<HTMLElement>("[data-turbo-virtual-list] > [id]")];
+      const [shown, pinned] = [rows[0]!.id, rows[1]!.id];
+      rows[1]!.setAttribute("data-turbo-virtual-pin", "");
+      let isFailing = false;
+      const lookups: string[][] = [];
+      let fail!: () => void;
+      const held = new Promise<never>((_resolve, reject) => {
+        fail = () => reject(new Error("The rows could not be looked up"));
+      });
+      host.source = {
+        load: (request) => server.load(request),
+        locate(request) {
+          if (!isFailing) return server.locate!(request);
+          lookups.push([...request.keys]);
+          return held;
+        },
+      };
+      await frames(5);
+      host.style.display = "none";
+      await frames(5);
+      isFailing = true;
+      // Another order, for which the pinned row has to be found.
+      host.setAttribute("version", "newer");
+      while (lookups.length === 0) await frames(1);
+      const revealed = host.reveal(shown);
+      let isSettled = false;
+      void revealed.then(() => (isSettled = true));
+      await frames(5);
+      const wasPending = !isSettled;
+      fail();
+      await frames(10);
+      return {
+        wasPending,
+        isSettled,
+        lookups: lookups.length,
+        pinned: host.querySelector(`#${pinned}`) !== null,
+      };
+    });
+    // Asked twice, as a lookup that fails is made once more.
+    expect(result).toEqual({ wasPending: true, isSettled: true, lookups: 2, pinned: true });
+  });
+});
+
 test.describe("what showed the list to be out of date is asked again", () => {
   /**
    * Has the next page that the reader needs come under another version, once: the list is
