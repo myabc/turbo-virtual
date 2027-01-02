@@ -70,6 +70,18 @@ export function bringBack(row: HTMLElement): void {
   if (row.getAttribute("style") === "") row.removeAttribute("style");
 }
 
+/**
+ * The HTML of `row` as it is when it is shown. One that was {@link setAside} stays hidden:
+ * it is read from a copy. That is made in a document of its own, where no custom element
+ * in the row is built a second time.
+ */
+export function shownHtml(row: HTMLElement): string {
+  if (!isUnplaced(row)) return row.outerHTML;
+  const copy = document.implementation.createHTMLDocument("").importNode(row, true);
+  bringBack(copy);
+  return copy.outerHTML;
+}
+
 const placeholderKeys = new WeakMap<Element, string>();
 /** Where a placeholder stands that nobody knows the row of, and in which order that was. */
 const placeholderPositions = new WeakMap<Element, { index: number; order: number }>();

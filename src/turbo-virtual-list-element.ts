@@ -13,7 +13,7 @@ import { DEFAULT_PIN, PinnedRows } from "./pinned-rows.ts";
 import type { Place } from "./place.ts";
 import { type RevealLookup, ReaderPosition, type RevealOptions } from "./reader-position.ts";
 import { Refresh, type RefreshResult } from "./refresh.ts";
-import { bringBack, isUnplaced, parseRow, Renderer, setAside } from "./renderer.ts";
+import { bringBack, isUnplaced, parseRow, Renderer, setAside, shownHtml } from "./renderer.ts";
 import type { RowLocation } from "./row-order.ts";
 import { RowPages, type Staleness } from "./row-pages.ts";
 import { RowWindow } from "./row-window.ts";
@@ -449,7 +449,7 @@ export class TurboVirtualListElement extends HTMLElement {
       // the list that this element has just left is taken up as it was.
       (this.#statesLeft() ? this.#attempt(() => this.#readMarkup()) : null);
     if (!markup) return;
-    const { list, scroller, renderer, pin, src, inline, kept } = markup;
+    const { list, scroller, renderer, pin, src, inline } = markup;
     // The same list put back: it is as it was when it was taken out, whatever the host
     // states by now. That is an order to change to, as any that a script states.
     const left = this.#left;
@@ -471,6 +471,9 @@ export class TurboVirtualListElement extends HTMLElement {
     // Before anything else reads the rows: a snapshot of the page has our traces.
     renderer.clear();
     renderer.mark();
+    // Only now: with our traces in it, what is kept of a row would not be what the row is,
+    // and the first render would update it. A row that was hidden would be hidden again.
+    const kept = markup.isRendered ? readRows(list) : [];
 
     this.#src = this.getAttribute("src");
     // What the list starts with stays for the run: a morph that brings other settings
@@ -1056,17 +1059,15 @@ export class TurboVirtualListElement extends HTMLElement {
     const attributes = this.#readAttributes();
     // Only now: a host that cannot be read yet is tried again, for the same list.
     this.#startsWithoutSlice = false;
-    const kept: PageRow[] = [];
-    if (isRendered) {
-      for (const row of list.children) {
-        if (renderer.isPlaceholder(row)) continue;
-        if (row.id === "") throw new TypeError("Every row needs an id");
-        kept.push({ key: row.id, html: row.outerHTML });
-      }
+    if (
+      isRendered &&
+      [...list.children].some((row) => !renderer.isPlaceholder(row) && row.id === "")
+    ) {
+      throw new TypeError("Every row needs an id");
     }
     const scroller = Scroller.of(this);
     const source = this.#hostSource(src);
-    return { ...attributes, list, scroller, renderer, inline, kept, isRendered, src: source };
+    return { ...attributes, list, scroller, renderer, inline, isRendered, src: source };
   }
 
   /**
@@ -1099,6 +1100,14 @@ export class TurboVirtualListElement extends HTMLElement {
     const value = Number.parseInt(this.getAttribute(attribute) ?? "", 10);
     return value > 0 ? value : fallback;
   }
+}
+
+/** The rows of a list without placeholders, each as it is when it is shown. */
+function readRows(list: HTMLElement): PageRow[] {
+  return ([...list.children] as HTMLElement[]).map((row) => ({
+    key: row.id,
+    html: shownHtml(row),
+  }));
 }
 
 /** Whether `selector` is one that `element` can be matched against. */

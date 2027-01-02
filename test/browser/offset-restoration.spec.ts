@@ -351,6 +351,68 @@ test.describe("a copy of the host with a pinned row", () => {
     await expect(row("row-2")).not.toHaveAttribute("data-turbo-virtual-unplaced");
   });
 
+  for (const { name, pin } of [
+    { name: "its attribute", pin: null },
+    { name: "a selector of the host's", pin: ".editing" },
+  ]) {
+    test(`shows a row pinned by ${name} for good, also in a copy of a copy`, async ({ page }) => {
+      const { admin, list, row } = await openWithDraft(page, { locate: true });
+      const held = row("row-9001");
+      await held.evaluate((element: HTMLElement) => {
+        // The page's own, in the strongest form that there is.
+        element.style.setProperty("display", "grid", "important");
+      });
+      if (pin !== null) {
+        // The row first, so that it is pinned throughout.
+        await held.evaluate((element) => element.classList.add("editing"));
+        await list.evaluate((host, pin) => host.setAttribute("pin", pin), pin);
+        await frames(page);
+        await held.evaluate((element) => element.removeAttribute("data-turbo-virtual-pin"));
+        await frames(page);
+      }
+      await admin("hold");
+      await admin("holdlookups");
+      await copy(list);
+      // Of a list that has the row hidden, as nobody knows yet where it goes.
+      expect(await draftRow(page, "row-9001")).toMatchObject({ shown: false });
+      await copy(list);
+      await frames(page);
+      expect(await draftRow(page, "row-9001")).toEqual({
+        shown: false,
+        index: null,
+        value: "unsent draft",
+      });
+      const before = await held.elementHandle();
+
+      // Found before any page has come: all there is of the row is what the copy had.
+      await admin("releaselookups");
+      await expect(held).toHaveAttribute("data-index", "9000");
+      await frames(page);
+      const placed = { shown: true, index: "9000", value: "unsent draft" };
+      expect(await draftRow(page, "row-9001")).toEqual(placed);
+      expect(await held.evaluate((element, old) => element === old, before)).toBe(true);
+
+      // Let go of and come back to, it is built from what was kept of it.
+      await held.evaluate((element) => {
+        element.classList.remove("editing");
+        element.removeAttribute("data-turbo-virtual-pin");
+      });
+      await expect(held).toHaveCount(0);
+      await scrollTo(list, 9000);
+      await expect(held).toHaveAttribute("data-index", "9000");
+      await frames(page);
+      expect(await draftRow(page, "row-9001")).toMatchObject({ shown: true, index: "9000" });
+      await expect(held).not.toHaveAttribute("data-turbo-virtual-unplaced");
+      expect(
+        await held.evaluate((element: HTMLElement) => [
+          element.style.getPropertyValue("display"),
+          element.style.getPropertyPriority("display"),
+        ]),
+      ).toEqual(["grid", "important"]);
+      await admin("release");
+    });
+  }
+
   test("asks where a row far from the reader is, and keeps it there", async ({ page }) => {
     const { list, row } = await openWithDraft(page, { locate: true });
     const lookups: string[] = [];

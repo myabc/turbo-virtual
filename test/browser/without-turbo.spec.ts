@@ -147,6 +147,47 @@ test("without Turbo, a mounted row takes its new content", async ({ page }) => {
   await expectPlace(page, "row-900", 0);
 });
 
+test("without Turbo, a list that is moved keeps the elements in its rows, and what is typed there", async ({
+  page,
+}) => {
+  const fixture = await openWithoutTurbo(page);
+  const { admin, list, row } = fixture;
+  const input = row("row-2").locator("input");
+  await input.fill("unsent");
+  await input.evaluate((field: HTMLInputElement) => {
+    field.setSelectionRange(2, 4);
+    // Nothing holds the row: it may take new content.
+    field.blur();
+  });
+  const field = await input.elementHandle();
+  const element = await row("row-2").elementHandle();
+  // Only what stayed in the list can show.
+  await admin("hold");
+  await list.evaluate(async (host) => {
+    host.parentElement!.append(host);
+    for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+  });
+  const kept = () =>
+    input.evaluate(
+      (now: HTMLInputElement, [field, element]) => ({
+        isSameRow: now.closest("li") === element,
+        isSameField: now === field,
+        value: now.value,
+        selection: [now.selectionStart, now.selectionEnd],
+      }),
+      [field, element] as const,
+    );
+  const expected = { isSameRow: true, isSameField: true, value: "unsent", selection: [2, 4] };
+  await expect(row("row-2")).toHaveAttribute("data-index", "1");
+  expect(await kept()).toEqual(expected);
+  // Nor does the page that is asked for again change what is the same.
+  await admin("release");
+  await admin("bump", { id: "row-3" });
+  await list.evaluate((host: TurboVirtualListElement) => host.invalidate());
+  await expect(row("row-3").locator(".t")).toHaveText("cards row-3 rev 1");
+  expect(await kept()).toEqual(expected);
+});
+
 test("without Turbo, a row that has focus takes its new content", async ({ page }) => {
   const fixture = await openWithoutTurbo(page);
   await goTo(page, "row-900");
