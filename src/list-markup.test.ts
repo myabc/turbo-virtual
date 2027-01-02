@@ -21,4 +21,21 @@ describe("isFormRow", () => {
     expect(isFormRow(html)).toBe(false);
     expect(performance.now() - before).toBeLessThan(50);
   });
+
+  test("takes no longer for a row behind many comments", () => {
+    // Each could end at its own end or at that of any after it.
+    const html = `${"<!-- a -->".repeat(2000)}<li id="a"></li>`;
+    const before = performance.now();
+    expect(isFormRow(html)).toBe(false);
+    expect(isFormRow(html.replace("<li", "<form"))).toBe(true);
+    expect(performance.now() - before).toBeLessThan(50);
+  });
+
+  test.each([
+    ['<!-- never closed <form id="a">', false],
+    ["<!---->\n<form>", true],
+    ["<!-- a --> text <form>", false],
+  ])("%j is %s", (html, expected) => {
+    expect(isFormRow(html)).toBe(expected);
+  });
 });

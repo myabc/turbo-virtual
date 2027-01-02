@@ -168,7 +168,23 @@ export function validateRowMarkup(rows: readonly PageRow[]): void {
  * page, and so that no stretch of it can be read in two ways.
  */
 export function isFormRow(html: string): boolean {
-  return /^\s*(?:<!--[\s\S]*?-->\s*)*<form[\s/>]/i.test(html);
+  // By hand: an expression that repeats comments can end each of them at its own end or
+  // at that of any after it, and tries them all for a row that is no form.
+  let at = 0;
+  for (;;) {
+    while (at < html.length && isSpace(html.charCodeAt(at))) at++;
+    if (!html.startsWith("<!--", at)) break;
+    const end = html.indexOf("-->", at + 4);
+    // Never closed: all that follows is comment.
+    if (end === -1) return false;
+    at = end + 3;
+  }
+  return /^<form[\s/>]/i.test(html.slice(at, at + 6));
+}
+
+/** Whether the character is white space as HTML has it between elements. */
+function isSpace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d;
 }
 
 /** What a host states of its list in its markup. */
