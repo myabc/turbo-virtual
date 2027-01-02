@@ -103,7 +103,10 @@ export class TurboVirtualListElement extends HTMLElement {
   #anchorsEnd = false;
   /** The list element that a morph has brought since the host was last acted on. */
   #brought: Element | null = null;
-  /** The `src` that the host had when that came: the source that its rows are of. */
+  /**
+   * The `src` that the host had when one last came: the source that its rows are of. Stays
+   * when the host has been acted on, as what was brought is used only once the list starts.
+   */
   #broughtFor: string | null = null;
   /** Whether `locate` has changed since the host was last acted on. */
   #isLocateChanged = false;
@@ -365,7 +368,6 @@ export class TurboVirtualListElement extends HTMLElement {
       const brought = this.getAttribute("src") === this.#broughtFor ? this.#brought : null;
       const isForeign = this.#brought !== null && brought === null;
       this.#brought = null;
-      this.#broughtFor = null;
       const isLocateChanged = this.#isLocateChanged;
       this.#isLocateChanged = false;
       this.#updateQueued = false;
@@ -913,17 +915,29 @@ export class TurboVirtualListElement extends HTMLElement {
     }
   }
 
-  /** Takes the rows of another `src` out, and puts in those that a morph brought for this one. */
+  /**
+   * Takes the rows of another `src` out, and puts in those that a morph brought for this
+   * one, with the attributes of their list.
+   */
   #dropOldList(): void {
+    const refresh = this.#refresh;
+    // Whoever was told that the old list has ended can have set yet another `src` since:
+    // nothing that a morph brought is of that one.
+    if (this.getAttribute("src") !== this.#broughtFor) refresh.forget();
+    // An element put back in the turn of a morph starts before it has acted on the morph.
+    else if (this.#brought) refresh.receive(this.#brought);
+    const { staged } = refresh;
     // A reader who has not come to the list yet, or has just begun it, is not moved.
     this.#returnsToStart ||= !this.#wasAtEdge;
+    // First: what came can be a copy of a rendered list, and have its marks.
+    if (staged) this.#renderer.adoptAttributes(staged);
     this.#renderer.clear();
     // What comes in is a slice at the offset that the host has now.
     this.#renderer.unmark();
     // Without what holds no element, which `Refresh.apply` leaves out as well.
-    this.#list.replaceChildren(...this.#refresh.rows.flatMap((html) => parseRow(html) ?? []));
+    this.#list.replaceChildren(...refresh.rows.flatMap((html) => parseRow(html) ?? []));
     // A script that sets `src` brings no rows, and the host's offset is of rows long gone.
-    this.#startsWithoutSlice = this.#refresh.staged === null;
+    this.#startsWithoutSlice = staged === null;
     this.#src = null;
   }
 
