@@ -577,9 +577,11 @@ export class Refresh {
     const passed: Page[] = [];
     for (let reads = 1; ; reads++) {
       call.offset = offset;
+      // Its own from before it is made: giving up the request for the page tells whoever
+      // listens, who can call `refresh()`, and that call then reads and lets go in turn.
+      this.#reader = call;
       // First, so that no render asks for it in between; then its request is given up.
       pages.reserve(offset);
-      this.#reader = call;
       // Whoever was told of that can have called `refresh()` again.
       if (!this.#isLive(call)) return;
       try {

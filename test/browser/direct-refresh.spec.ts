@@ -1062,6 +1062,47 @@ test.describe("what showed the list to be out of date is asked again", () => {
 test.describe("what a listener does as a refresh gives way or ends", () => {
   const PENDING = "pending";
 
+  test("a refresh called for as a page is given up to another leaves that page to be asked for", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { list } = fixture;
+    const result = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      const frames = async (count: number) => {
+        for (let frame = 0; frame < count; frame++) await new Promise(requestAnimationFrame);
+      };
+      let asked = 0;
+      let fails = false;
+      host.source = {
+        load(request) {
+          if (request.offset !== 0) return server.load(request);
+          asked++;
+          if (fails) return Promise.reject(new Error("down"));
+          if (asked > 1) return server.load(request);
+          // The page that the list asks for again as its source is set: held, and when
+          // a refresh takes it over, whoever hears of that calls for another.
+          request.signal.addEventListener("abort", () => {
+            fails = true;
+            window.inner = host.refresh();
+          });
+          return new Promise(() => {});
+        },
+      };
+      await frames(3);
+      const first = await host.refresh();
+      const second = await window.inner!;
+      // The page as the list asks for it once more, which fails as well.
+      await frames(3);
+      fails = false;
+      const before = asked;
+      host.retry();
+      await frames(5);
+      return { statuses: [first.status, second.status], askedAgain: asked - before };
+    });
+    expect(result).toEqual({ statuses: ["superseded", "failed"], askedAgain: 1 });
+  });
+
   test("an order that the host states as a lookup is given up is the one that counts", async ({
     page,
   }) => {
