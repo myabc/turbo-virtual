@@ -5,6 +5,13 @@ import type { Scroller } from "./scroller.ts";
 /** What the reader does to scroll, or to act on what is in view. */
 const TAKEOVERS = ["wheel", "touchstart", "pointerdown", "keydown"];
 
+/**
+ * Frames for which a field that was typed in may still be brought into view by the
+ * browser. Firefox does so on the tick after the edit, and tells of it with the scroll
+ * event of the tick after that.
+ */
+const EDIT_FRAMES = 3;
+
 /** Configuration of a reveal. */
 export interface RevealOptions {
   /** Default `start`. */
@@ -92,6 +99,9 @@ export class ReaderPosition {
   #revealedAt = 0;
   /** Where the scroller was when the place was last recorded. */
   #recordedAt = 0;
+  /** The field that the reader has just typed in, for {@link EDIT_FRAMES} frames. */
+  #edited: Element | null = null;
+  #editFrames = 0;
 
   constructor(options: ReaderPositionOptions) {
     this.#options = options;
@@ -106,6 +116,10 @@ export class ReaderPosition {
         { passive: true, signal: options.signal },
       );
     }
+    options.list.addEventListener("input", (event) => this.#noteEdit(event), {
+      passive: true,
+      signal: options.signal,
+    });
   }
 
   /** The reader's place as last recorded; null also while nobody knows the row at the top. */
@@ -201,8 +215,13 @@ export class ReaderPosition {
     // An event for our own scrolling can come after the next resize: the end has
     // then moved, but the reader has not.
     if (moved && !this.#scroller.isWhereListPutIt) {
-      this.#scroller.noteReaderScroll();
-      this.release();
+      if (this.#reveal && this.#isShowingEdit()) {
+        // The browser's scrolling, and nobody's wish: the reveal goes on from here.
+        this.#scroller.noteListScroll();
+      } else {
+        this.#scroller.noteReaderScroll();
+        this.release();
+      }
     }
     this.#lastAtEdge = this.#isAtEdge() || (this.#lastAtEdge && !moved);
     // In a placeholder that nobody knows the row of, the place is what is kept when its
@@ -385,6 +404,40 @@ export class ReaderPosition {
     const { offset } = this.#scroller;
     if (!this.#options.opensAtEnd()) return offset <= this.#window.scrollMargin + 1;
     return Math.abs(offset - this.#window.endOffset) <= 1;
+  }
+
+  /** Remembers the field of `event` for as long as the browser may still scroll to it. */
+  #noteEdit(event: Event): void {
+    if (!(event.target instanceof Element)) return;
+    const isCounting = this.#editFrames > 0;
+    this.#edited = event.target;
+    this.#editFrames = EDIT_FRAMES;
+    if (isCounting) return;
+    const view = event.target.ownerDocument.defaultView ?? window;
+    const count = () => {
+      if (--this.#editFrames > 0 && !this.#options.signal.aborted)
+        view.requestAnimationFrame(count);
+      else this.#edited = null;
+    };
+    view.requestAnimationFrame(count);
+  }
+
+  /**
+   * Whether scrolling that was not the list's is the browser bringing into view the field
+   * that the reader has just typed in: it still has the focus, and is where the scroller
+   * now shows it. Firefox does that a moment after the edit, from wherever a reveal made
+   * meanwhile has gone, and without anything that the reader did since.
+   */
+  #isShowingEdit(): boolean {
+    const field = this.#edited;
+    if (!field?.isConnected || field.ownerDocument.activeElement !== field) return false;
+    const { target } = this.#scroller;
+    const box = field.getBoundingClientRect();
+    if ("ownerDocument" in target) {
+      const view = target.getBoundingClientRect();
+      return box.bottom > view.top && box.top < view.bottom;
+    }
+    return box.bottom > 0 && box.top < target.innerHeight;
   }
 
   #record(): void {

@@ -135,7 +135,9 @@ test.describe("a morph that brings another order", () => {
       await goTo(page, "row-201");
       const input = row("row-201").locator("input");
       await input.fill("draft");
-      // Afterwards: filling a field in has the browser scroll it into view.
+      // Filling a field in has the browser scroll it into view, in Firefox a moment
+      // later: the scrolling of this test has to come after that, or is undone by it.
+      await frames(page);
       await goTo(page, "row-201", 20);
       await expect(input).toBeFocused();
       const editor = await row("row-201").elementHandle();

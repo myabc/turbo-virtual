@@ -423,11 +423,6 @@ export async function goTo(page: Page, key: string, offset = 0, listId = "list")
   const found = await page.evaluate(
     async ([key, offset, listId]) => {
       const host = document.getElementById(listId) as TurboVirtualListElement;
-      // Firefox brings the caret of a field that was just typed in back into view a moment
-      // later, which reads as the reader scrolling away from a reveal made at once.
-      if (document.activeElement?.matches("input, textarea")) {
-        for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
-      }
       const row = await host.reveal(key, { align: "start" });
       const selector = host.getAttribute("scroller");
       const scroller = ["window", "html", "body"].includes(selector!)

@@ -355,6 +355,30 @@ test.describe("where the list looks rows up", () => {
   });
 });
 
+test("a reveal made as the reader types is not ended by the browser showing the field", async ({
+  page,
+}) => {
+  await openList(page, cards);
+  expect(await reveal(page, "row-9000")).toBe("row-9000");
+  await page.evaluate(() => {
+    window.reveals = {};
+    const host = document.getElementById("list") as TurboVirtualListElement;
+    // As an application that goes to a row as soon as something is typed. Firefox brings
+    // a field that was just typed in into view a moment later, from wherever the list
+    // has gone by then, and with nothing of the reader's to tell it by.
+    const go = async () => {
+      const row = await host.reveal("row-300", { align: "start" });
+      window.reveals["row-300"] = row?.id ?? null;
+    };
+    host.addEventListener("input", () => void go(), { once: true });
+  });
+  await page.locator("#row-9000 input").fill("unsent");
+  await expect.poll(() => outcome(page, "row-300")).toBe("row-300");
+  await expectPlace(page, "row-300", 0);
+  // The field goes with the reader's draft in it, and is there to come back to.
+  await expect(page.locator("#row-9000 input")).toHaveValue("unsent");
+});
+
 test("a source that does not heed the signal cannot move a reveal that has ended", async ({
   page,
 }) => {

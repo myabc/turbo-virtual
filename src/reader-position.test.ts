@@ -43,7 +43,7 @@ function setup() {
   const reader = new ReaderPosition({
     window: rowWindow as unknown as ReaderPositionOptions["window"],
     scroller: scroller as unknown as ReaderPositionOptions["scroller"],
-    list: { children } as unknown as HTMLElement,
+    list: { children, addEventListener: () => {} } as unknown as HTMLElement,
     opensAtEnd: () => false,
     indexOf: (key) => {
       const index = keys.indexOf(key);
