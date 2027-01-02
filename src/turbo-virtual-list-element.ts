@@ -95,6 +95,8 @@ export class TurboVirtualListElement extends HTMLElement {
   #checkedForMargins = new WeakSet<Element>();
   /** Whether Turbo has begun to morph the element since the last update. */
   #isMorphed = false;
+  /** Whether `anchor` was `end` when the list started. */
+  #anchorsEnd = false;
   /** The list element that a morph has brought since the host was last acted on. */
   #brought: Element | null = null;
   /** Whether the list starts for another `src` without rows that came along for it. */
@@ -279,8 +281,9 @@ export class TurboVirtualListElement extends HTMLElement {
     } else this.#queueUpdate();
   }
 
+  /** As the list started: where it opens stays the same for as long as it runs. */
   get #opensAtEnd(): boolean {
-    return this.getAttribute("anchor") === "end" && this.#scroller.target === this;
+    return this.#anchorsEnd && this.#scroller.target === this;
   }
 
   // ---- Lifecycle -----------------------------------------------------------
@@ -385,6 +388,11 @@ export class TurboVirtualListElement extends HTMLElement {
     renderer.mark();
 
     this.#src = this.getAttribute("src");
+    // What the list starts with stays for the run: a morph that brings other settings
+    // would lay out anew a list that the reader is in.
+    this.#anchorsEnd = this.getAttribute("anchor") === "end";
+    const estimatedHeight = this.#number("estimated-height", 88);
+    const pageSize = this.#number("page-size", 32);
     this.#hasCheckedMargins = false;
     this.#checkedForMargins = new WeakSet();
     this.#list = list;
@@ -423,7 +431,7 @@ export class TurboVirtualListElement extends HTMLElement {
           return locator();
         },
       },
-      pageSize: this.#number("page-size", 32),
+      pageSize,
       count,
       version,
       protectedKeys: () => this.#protectedKeys(),
@@ -438,7 +446,7 @@ export class TurboVirtualListElement extends HTMLElement {
       list,
       order: () => this.#pages.order,
       onReorder: () => renderer.forgetPositions(),
-      estimatedHeight: () => this.#number("estimated-height", 88),
+      estimatedHeight: () => estimatedHeight,
       opensAtEnd: () => this.#opensAtEnd,
       returnsToStart: this.#returnsToStart,
       reserve: (total) => renderer.reserve(total),
@@ -514,7 +522,7 @@ export class TurboVirtualListElement extends HTMLElement {
       staleList,
       scroller,
       list,
-      pageSize: this.#number("page-size", 32),
+      pageSize,
       isPlaceholder: (row) => renderer.isPlaceholder(row),
       adopt: (next) => renderer.adoptAttributes(next),
       reflect: () => this.#reflect(),
@@ -563,7 +571,7 @@ export class TurboVirtualListElement extends HTMLElement {
 
     list.style.boxSizing = "border-box";
     this.#turnOffScrollAnchoring();
-    if (this.getAttribute("anchor") === "end" && !this.#opensAtEnd) {
+    if (this.#anchorsEnd && !this.#opensAtEnd) {
       console.error(
         'turbo-virtual-list: anchor="end" does not work with an outer scroller yet; using "start"',
         this,

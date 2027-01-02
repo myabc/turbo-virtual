@@ -216,6 +216,26 @@ test("a src changed by a script does not read the offset of the markup that came
   expect(consoleErrors).toEqual([]);
 });
 
+test("settings that a list starts with stay as they were for as long as it runs", async ({
+  page,
+}) => {
+  // Rows of one height, which is the estimate: laid out anew, the list is as high as before.
+  const { list } = await openList(page, { n: 2000, heightProfile: "uniform" });
+  const height = () =>
+    page.locator("#rows").evaluate((rows) => rows.getBoundingClientRect().height);
+  const before = await height();
+  await list.evaluate(async (host: TurboVirtualListElement) => {
+    host.setAttribute("estimated-height", "320");
+    host.setAttribute("anchor", "end");
+    // An order that is taken over lays the rows out anew.
+    host.setAttribute("version", "b");
+    for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+  });
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.version)).toBe("b");
+  expect(await height()).toBe(before);
+  expect(await list.evaluate((host) => host.scrollTop)).toBe(0);
+});
+
 test("a morph to another src leaves out what cannot be a row", async ({ page }) => {
   const { list } = await openList(page);
   const before = await place(page);
