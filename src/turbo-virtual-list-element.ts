@@ -642,8 +642,13 @@ export class TurboVirtualListElement extends HTMLElement {
       onChecked: (missing = []) => {
         // Said to be gone by the very answer that shows the list to be up to date.
         this.#dropUnplaced(missing);
+        // A row of the application's own can answer that it is taken out, and so can
+        // whoever hears that a reveal has ended: the list that runs then is another, and
+        // this answer says nothing of it.
+        if (signal.aborted) return;
         // A reveal of such a row has its answer: it is not asked for once more.
         if (missing.length > 0) this.#position.endReveal(missing);
+        if (signal.aborted) return;
         this.#position.lookUpAgain();
         this.#position.settleHopeless();
       },
@@ -953,9 +958,11 @@ export class TurboVirtualListElement extends HTMLElement {
 
   /** Takes out the rows among `keys` that are kept without a place: they are not in the list. */
   #dropUnplaced(keys: Iterable<string>): void {
+    // Those of this run: a row that is taken out can have another run begin.
+    const unplaced = this.#unplaced;
     for (const key of keys) {
-      this.#unplaced.get(key)?.remove();
-      this.#unplaced.delete(key);
+      unplaced.get(key)?.remove();
+      unplaced.delete(key);
     }
   }
 
