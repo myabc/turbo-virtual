@@ -253,14 +253,15 @@ export class Refresh {
     const isInBatch = this.#isBatchOpen;
     const hadHost = this.#before !== null && previous === null;
     this.#generation++;
-    // In place before anyone is told: whoever listens finds this call the one that counts.
-    this.#drop();
-    this.#direct = call;
+    // In place before anyone is told: whoever listens finds this call the one that counts,
+    // and one that they make then is the later of the two.
+    this.#drop(call);
     if (isInBatch) this.#ignoresBatch = true;
     if (previous) this.#finish(previous, "superseded");
+    // What a morph or a script had stated counts for nothing now, whichever call it is
+    // that goes on.
+    if (hadHost && !isInBatch && !signal.aborted) reflect();
     if (!this.#isLive(call)) return result;
-    // What a morph or a script had stated counts for nothing now.
-    if (hadHost && !isInBatch) reflect();
     if (isInBatch) {
       // Not before the host is done changing.
       queueMicrotask(() => void this.#read(call));
@@ -370,8 +371,13 @@ export class Refresh {
    * host states again what the list has.
    */
   reject(): void {
+    // The host is being changed again: what it states now is for that change to tell, and
+    // is not taken back here.
+    const isChanging = this.#isBatchOpen && !this.#ignoresBatch;
+    const before = this.#before;
     this.#end(this.#proposal);
-    this.#options.reflect();
+    if (!isChanging) this.#options.reflect();
+    else if (!this.#direct) this.#before ??= before;
   }
 
   /** Ends the refresh without taking it over, and leaves the host as it is. */
@@ -390,12 +396,19 @@ export class Refresh {
     if (!this.#before) return;
     const { pages } = this.#options;
     const previous = this.#proposal;
+    // Whoever hears that the list is stale can call `refresh()`, which is then the one
+    // that counts: nothing of it is ended here.
+    const generation = this.#generation;
+    const reject = () => {
+      if (this.#generation === generation) this.reject();
+    };
     const order = pages.stage(host.count, host.version, host.rows, host.offset ?? 0);
     if (!order) {
       // Contradicts what is held under this version: the list is stale, and stays.
-      this.reject();
+      reject();
       return;
     }
+    if (this.#generation !== generation) return;
     const repeats =
       previous?.origin === "host" &&
       previous.count === host.count &&
@@ -409,7 +422,7 @@ export class Refresh {
         previous.order.learn(host.rows.map(({ key }, at) => ({ key, index: host.offset! + at })));
       } catch {
         pages.dispute("rows");
-        this.reject();
+        reject();
         return;
       }
       // A script that states the same again brings no rows, and takes none away.
@@ -468,15 +481,17 @@ export class Refresh {
    * Forgets the refresh that is under way, of either kind, and has the source asked again
    * for the list as it is. Settles nothing.
    *
+   * @param next - The call of `refresh()` that counts from here on, in place before
+   *   anyone hears that the one before has ended.
    * @returns Whether the source was not asked meanwhile. The caller renders.
    */
-  #drop(): boolean {
+  #drop(next: DirectCall | null = null): boolean {
     const { pages } = this.#options;
     const proposal = this.#proposal;
     this.#proposal = null;
     this.#before = null;
     this.#staged = null;
-    this.#direct = null;
+    this.#direct = next;
     this.#invalidated = new Set();
     this.#defer(false);
     proposal?.abort.abort();
@@ -712,7 +727,7 @@ export class Refresh {
           } catch {
             // A page has shown otherwise since the rows were checked.
             pages.dispute("rows");
-            this.reject();
+            if (this.#isCurrent(proposal)) this.reject();
             return null;
           }
         }
@@ -731,6 +746,10 @@ export class Refresh {
         this.#before = null;
         this.#staged = null;
         isCommitted = true;
+        // The host states what the list has from now on: what a call of `refresh()`
+        // brought, or what a morph had stated before a failure had the host take it back.
+        // Before anyone is told of anything: what they state then is theirs to state.
+        options.reflect();
         // On record from here on: nothing that anyone does next can undo it.
         if (proposal.call) this.#finish(proposal.call, "committed");
 
@@ -772,10 +791,9 @@ export class Refresh {
       this.#wake();
       // The rows in view are asked for again, whether or not anything has moved.
       if (!signal.aborted) window.render();
-      // The host states what the list has from now on: what a call of `refresh()` brought,
-      // or what a morph had stated before a failure had the host take it back.
-      options.reflect();
-      options.onRefreshed({ count: proposal.count, version: proposal.version });
+      // Nobody is told of a list that has been taken out, or has started anew, meanwhile.
+      if (!signal.aborted)
+        options.onRefreshed({ count: proposal.count, version: proposal.version });
     }
     return isSettled;
   }

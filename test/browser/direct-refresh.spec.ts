@@ -678,3 +678,163 @@ test.describe("the page that a refresh reads", () => {
     expect(await eventNames(page)).toEqual(["error"]);
   });
 });
+
+test.describe("what a listener does as a refresh gives way or ends", () => {
+  const PENDING = "pending";
+
+  test("a refresh called for as a lookup is given up is the one that counts", async ({ page }) => {
+    const fixture = await openList(page, cards);
+    const { admin, list, row, refresh } = fixture;
+    await goTo(page, "row-9000");
+    await row("row-9000").locator("input").fill("unsent");
+    await goTo(page, "row-300", 15);
+    await admin("move", { from: 100, to: 6000 });
+    const { version } = await admin("state");
+    await list.evaluate((host: TurboVirtualListElement) => {
+      const server = host.source!;
+      let isFirst = true;
+      window.refreshLog = [];
+      host.source = {
+        load: (request) => server.load(request),
+        locate(request) {
+          if (!isFirst) return server.locate!(request);
+          isFirst = false;
+          request.signal.addEventListener(
+            "abort",
+            () => {
+              void (async () => {
+                window.refreshLog.push(`inner ${(await host.refresh()).status}`);
+              })();
+            },
+            { once: true },
+          );
+          return new Promise(() => {});
+        },
+      };
+    });
+    // The morph waits for the lookup that never answers.
+    await refresh();
+    await list.evaluate((host: TurboVirtualListElement) => {
+      void (async () => {
+        window.refreshLog.push(`outer ${(await host.refresh()).status}`);
+      })();
+    });
+    await expect
+      .poll(() => page.evaluate(() => window.refreshLog.toSorted()))
+      .toEqual(["inner committed", "outer superseded"]);
+    expect(await committed(list)).toMatchObject({ version });
+  });
+
+  test("a refresh called for as the list is found stale is not ended with what showed it", async ({
+    page,
+  }) => {
+    const { list } = await openList(page, cards);
+    const status = await list.evaluate(async (host: TurboVirtualListElement, pending) => {
+      let inner: Promise<RefreshResult> | null = null;
+      host.addEventListener(
+        "turbo-virtual:stale",
+        () => {
+          inner = host.refresh();
+        },
+        { once: true },
+      );
+      // The same version with another count cannot be.
+      host.setAttribute("count", String(host.count - 1));
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+      if (!inner) return "not called";
+      const late = new Promise<string>((resolve) => setTimeout(() => resolve(pending), 2000));
+      return Promise.race([(inner as Promise<RefreshResult>).then(({ status }) => status), late]);
+    }, PENDING);
+    expect(status).toBe("committed");
+  });
+
+  test("what a listener states as a request is given up is not taken back", async ({ page }) => {
+    const fixture = await openList(page, cards);
+    const { list } = fixture;
+    await goTo(page, "row-300", 15);
+    await watchEvents(page);
+    const count = await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      let isArmed = false;
+      let isHeld!: () => void;
+      const held = new Promise<void>((resolve) => {
+        isHeld = resolve;
+      });
+      host.source = {
+        load(request) {
+          if (!isArmed) return server.load(request);
+          isArmed = false;
+          request.signal.addEventListener(
+            "abort",
+            () => {
+              host.setAttribute("count", String(host.count + 1));
+              host.setAttribute("version", "c");
+            },
+            { once: true },
+          );
+          isHeld();
+          return new Promise(() => {});
+        },
+      };
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+      isArmed = true;
+      host.invalidate("row-301");
+      await held;
+      host.setAttribute("version", "b");
+      return host.count;
+    });
+    await expect
+      .poll(async () => (await events(page)).filter(([name]) => name === "refreshed"))
+      .toEqual([
+        ["refreshed", "list", { count, version: "b" }],
+        ["refreshed", "list", { count: count + 1, version: "c" }],
+      ]);
+  });
+
+  test("the host states what was taken over before a request is given up, and no more once it is out", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { admin, list } = fixture;
+    await goTo(page, "row-300", 15);
+    await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      window.refreshLog = [];
+      let isArmed = false;
+      let isHeld!: () => void;
+      const held = new Promise<void>((resolve) => {
+        isHeld = resolve;
+      });
+      host.addEventListener("turbo-virtual:refreshed", () => window.refreshLog.push("refreshed"));
+      host.source = {
+        load(request) {
+          if (!isArmed) return server.load(request);
+          isArmed = false;
+          request.signal.addEventListener(
+            "abort",
+            () => {
+              window.refreshLog.push(`version ${host.getAttribute("version")} ${host.version}`);
+              host.remove();
+            },
+            { once: true },
+          );
+          isHeld();
+          return new Promise(() => {});
+        },
+      };
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+      isArmed = true;
+      // In view, and not in the page that the refresh reads for itself.
+      host.invalidate("row-301");
+      await held;
+    });
+    await admin("move", { from: 5000, to: 6000 });
+    const { version } = await admin("state");
+    const status = await list.evaluate(
+      async (host: TurboVirtualListElement) => (await host.refresh()).status,
+    );
+    expect(status).toBe("committed");
+    await frames(page);
+    expect(await page.evaluate(() => window.refreshLog)).toEqual([`version ${version} ${version}`]);
+  });
+});
