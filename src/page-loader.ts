@@ -160,6 +160,11 @@ export class PageLoader {
     this.#failed.clear();
   }
 
+  /** Forgets a failure of `offset` alone, as {@link PageLoader.retry} does for all. */
+  forget(offset: number): void {
+    this.#failed.delete(offset);
+  }
+
   /**
    * Call when the rows of a page change. Aborts its request, if one is in flight, and
    * never delivers it; the next {@link PageLoader.want} requests it again. A page that

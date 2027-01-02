@@ -243,6 +243,20 @@ describe("PageLoader", () => {
     expect(loader.detach(32)).toBeNull();
   });
 
+  test("a failure that is forgotten for one offset is requested again, and no other", async () => {
+    const { loader, requests, request } = setup();
+    loader.want([0, 32]);
+    request(0).reject(new Error("no page"));
+    request(1).reject(new Error("no page"));
+    await settled();
+    loader.forget(32);
+    expect(loader.failedAt(32)).toBe(false);
+    expect(loader.failedAt(0)).toBe(true);
+    loader.want([0, 32]);
+    expect(requests).toHaveLength(3);
+    expect(request(2).offset).toBe(32);
+  });
+
   test("an old rejection does not disturb its replacement in flight", async () => {
     const { loader, request, onPage, onError } = setup();
     loader.want([0]);

@@ -971,6 +971,21 @@ describe("RowPages check that something else gets in the way of", () => {
     expect(pages.staleness?.isOwed).toBe(false);
   });
 
+  test("a check asks for a page that had failed for the reader", async () => {
+    const { pages, requests, arrive } = setup();
+    await arrive(20, page(20, { version: "v8" }));
+    const holder = {};
+    pages.holdChecks(holder);
+    restate(pages);
+    // While a refresh reads elsewhere, the reader's request for the page fails.
+    await arrive(20, new Error("no page"));
+    pages.releaseChecks(holder);
+    const asked = requests.length;
+    pages.startChecks();
+    // Not left out as a page that has failed is: nobody may call `retry()`.
+    expect(requests.slice(asked).map(({ offset }) => offset)).toEqual([20]);
+  });
+
   test("a check that is held back is owed by the time its request is given up", async () => {
     const { pages, requests } = await checking();
     const owed: Array<boolean | undefined> = [];

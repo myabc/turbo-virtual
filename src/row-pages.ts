@@ -652,9 +652,11 @@ export class RowPages {
     for (let offset = first; offset === first || offset < end; offset += this.#pageSize) {
       this.#checkPages.add(offset);
       this.#refused.delete(offset);
-      // Nothing that was asked before counts.
+      // Nothing that was asked before counts: not a request that is on its way, nor one
+      // that has failed, which would leave the page out until `retry()`.
       const request = this.#loader.detach(offset);
       if (request) given.push(request);
+      this.#loader.forget(offset);
     }
     this.want(this.#wanted);
     abortAll(given);
