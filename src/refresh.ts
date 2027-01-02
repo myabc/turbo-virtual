@@ -306,13 +306,15 @@ export class Refresh {
   /**
    * Call when the element stops, before anything is aborted: the call of `refresh()` that
    * is under way ends for that reason, whatever those who listen do next.
+   *
+   * @param brought - The list element that a morph brought together with what stops it.
    */
-  stop(status: "disconnected" | "superseded"): void {
+  stop(status: "disconnected" | "superseded", brought: Element | null = null): void {
     const direct = this.#direct;
-    // What a morph brought stays: a list that starts anew for another `src` opens with it.
-    const staged = this.#staged;
     this.#drop();
-    this.#staged = staged;
+    // Only what came with the very change that ends this run stays: a list that starts
+    // anew for another `src` opens with it. Rows from before are of the source that is gone.
+    this.#staged = brought;
     if (direct) this.#finish(direct, status);
   }
 

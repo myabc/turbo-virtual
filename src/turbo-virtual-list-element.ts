@@ -95,6 +95,10 @@ export class TurboVirtualListElement extends HTMLElement {
   #checkedForMargins = new WeakSet<Element>();
   /** Whether Turbo has begun to morph the element since the last update. */
   #isMorphed = false;
+  /** The list element that a morph has brought since the host was last acted on. */
+  #brought: Element | null = null;
+  /** Whether the list starts for another `src` without rows that came along for it. */
+  #startsWithoutSlice = false;
   /** Whether the element itself is writing `count` and `version`, which proposes nothing. */
   #isReflecting = false;
   /**
@@ -301,12 +305,14 @@ export class TurboVirtualListElement extends HTMLElement {
       const restart = !this.#running || replaced || !isSameList;
       const isMorphed = this.#isMorphed;
       this.#isMorphed = false;
+      const brought = this.#brought;
+      this.#brought = null;
       this.#updateQueued = false;
       if (!this.#connected) return;
       // Another `src` is another list, which opens afresh in any case.
       if (replaced && isMorphed && isSameList) this.#warnOfReplacedList();
       if (restart) {
-        this.#stop("superseded");
+        this.#stop("superseded", brought);
         // Whoever was told that the old list has ended can have started the new one, or
         // have taken the element out.
         if (this.#connected && !this.#running) this.#start();
@@ -535,6 +541,7 @@ export class TurboVirtualListElement extends HTMLElement {
       refreshList: (next) => {
         this.#warnOfForms(next.children);
         // Nothing of it counts until the order that came with it does.
+        this.#brought = next;
         this.#refresh.receive(next);
       },
     });
@@ -631,7 +638,7 @@ export class TurboVirtualListElement extends HTMLElement {
    * @param reason - Why: the element has left the document, or another list takes over
    * while it is in it. What a call of `refresh()` answers that was under way.
    */
-  #stop(reason: "disconnected" | "superseded"): void {
+  #stop(reason: "disconnected" | "superseded", brought: Element | null = null): void {
     const running = this.#running;
     if (!running) return;
     // Read before aborting: aborting closes RowWindow, after which isAtEdge only
@@ -645,7 +652,7 @@ export class TurboVirtualListElement extends HTMLElement {
     const pages = this.#pages;
     this.#left = this.#leave();
     this.#running = null;
-    refresh.stop(reason);
+    refresh.stop(reason, brought);
     running.abort();
     position.release();
     pages.reset();
@@ -704,6 +711,8 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#renderer.unmark();
     // Without what holds no element, which `Refresh.apply` leaves out as well.
     this.#list.replaceChildren(...this.#refresh.rows.flatMap((html) => parseRow(html) ?? []));
+    // A script that sets `src` brings no rows, and the host's offset is of rows long gone.
+    this.#startsWithoutSlice = this.#refresh.staged === null;
     this.#src = null;
   }
 
@@ -819,7 +828,9 @@ export class TurboVirtualListElement extends HTMLElement {
       [...list.children].some(
         (row) => renderer.isPlaceholder(row) || row.hasAttribute("data-index"),
       );
-    const inline = isRendered ? null : readInline(this, list);
+    const startsWithoutSlice = this.#startsWithoutSlice;
+    this.#startsWithoutSlice = false;
+    const inline = isRendered || startsWithoutSlice ? null : readInline(this, list);
     const attributes = this.#readAttributes();
     const kept: PageRow[] = [];
     if (isRendered) {

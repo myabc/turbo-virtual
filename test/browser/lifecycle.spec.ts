@@ -176,6 +176,46 @@ test("a src changed by a script leaves no row of the old list", async ({ page })
   await expectRealRows(page);
 });
 
+test("a src changed by a script takes no rows from a morph that came before", async ({ page }) => {
+  const { admin, list, refresh, row } = await openList(page);
+  await goTo(page, "row-900");
+  await row("row-900").locator("input").fill("unsent");
+  await goTo(page, "row-1");
+  // The morph brings rows of the old source, and waits to hear where the draft's row is.
+  await admin("move", { from: 1500, to: 1400 });
+  await admin("holdlookups");
+  await refresh();
+  await expect.poll(async () => (await admin("state")).heldLookups).toBeGreaterThan(0);
+  const { html } = await admin("bump", { id: "row-2" });
+  const requests: URL[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/rows" && !url.searchParams.has("locate")) requests.push(url);
+  });
+  await list.evaluate((host) => host.setAttribute("src", `${host.getAttribute("src")}&other=1`));
+  await admin("releaselookups");
+  // Asked of the new source, and not taken from what the morph had brought.
+  await expect(row("row-2").locator(".t")).toHaveText(/cards row-\d+ rev \d+/.exec(html!)![0]);
+  expect(requests.some((url) => url.searchParams.get("offset") === "0")).toBe(true);
+  expect(requests.every((url) => url.searchParams.has("other"))).toBe(true);
+});
+
+test("a src changed by a script does not read the offset of the markup that came first", async ({
+  page,
+}) => {
+  const { admin, list, row } = await openList(page, { n: 100 });
+  const { version } = await admin("reset", { n: 10 });
+  await list.evaluate((host, version) => {
+    // As a server would have rendered rows further down the list that was.
+    host.setAttribute("offset", "80");
+    host.setAttribute("count", "10");
+    host.setAttribute("version", version);
+    host.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+  }, version);
+  await expect(row("row-1")).toBeVisible();
+  expect(consoleErrors).toEqual([]);
+});
+
 test("a morph to another src leaves out what cannot be a row", async ({ page }) => {
   const { list } = await openList(page);
   const before = await place(page);
