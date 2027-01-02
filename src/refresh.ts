@@ -364,6 +364,11 @@ export class Refresh {
     this.#staged = list;
   }
 
+  /** Lets go of the list element that was received: it was sent for another list. */
+  forget(): void {
+    this.#staged = null;
+  }
+
   /**
    * The rows whose positions in the order that is held are needed for as long as a
    * proposal waits: of the reader's place and of focus, and of the rows around them.

@@ -223,6 +223,34 @@ test("a src changed by a script right after a morph takes no rows from that morp
   expect(requests.every((url) => url.searchParams.has("other"))).toBe(true);
 });
 
+test("a src that a script puts back right after a morph to another takes nothing from that morph", async ({
+  page,
+}) => {
+  const { list } = await openList(page);
+  await list.evaluate((host) => {
+    const src = host.getAttribute("src")!;
+    const version = host.getAttribute("version")!;
+    const next = host.cloneNode(true) as Element;
+    next.setAttribute("src", `${src}&other=1`);
+    next.setAttribute("version", "of-another");
+    const rows = next.querySelector("[data-turbo-virtual-list]")!;
+    rows.classList.add("of-another");
+    for (const text of rows.querySelectorAll(".t")) text.textContent = "of another list";
+    window.Turbo.morphElements(host, next);
+    // In the same turn: the list is the one it was, and what came was for the other.
+    host.setAttribute("src", src);
+    host.setAttribute("version", version);
+  });
+  await page.evaluate(async () => {
+    for (let frame = 0; frame < 10; frame++) await new Promise(requestAnimationFrame);
+  });
+  await expect(list).not.toHaveAttribute("src", /other=1/);
+  await expect(page.locator("#rows")).not.toHaveClass(/of-another/);
+  await expect(page.locator("#rows .t", { hasText: "of another list" })).toHaveCount(0);
+  await expectRealRows(page);
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(false);
+});
+
 test("a src and an endpoint changed together ask the new endpoint nothing of the old list", async ({
   page,
 }) => {

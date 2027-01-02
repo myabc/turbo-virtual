@@ -359,6 +359,7 @@ export class TurboVirtualListElement extends HTMLElement {
       // Rows came for the `src` that their markup named. A script can have set another
       // since, in the same turn: they are not that list's.
       const brought = this.getAttribute("src") === this.#broughtFor ? this.#brought : null;
+      const isForeign = this.#brought !== null && brought === null;
       this.#brought = null;
       this.#broughtFor = null;
       const isLocateChanged = this.#isLocateChanged;
@@ -375,6 +376,9 @@ export class TurboVirtualListElement extends HTMLElement {
         return;
       }
       const refresh = this.#refresh;
+      // Also for the list that stays: a `src` that is put back leaves what came for the
+      // other one behind, rows and attributes of its list alike.
+      if (isForeign) refresh.forget();
       refresh.endBatch();
       // A morph of the host has turned it on again, and the new order can be a while in
       // coming: until then the browser would scroll for what other lists do above.
