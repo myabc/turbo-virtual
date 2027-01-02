@@ -456,6 +456,12 @@ export class Refresh {
     // Whoever was told of that can have called `refresh()` as well, which has had the host
     // say again what the list has.
     if (this.#generation !== generation) return;
+    // Or can have had the host state yet another order, which is acted on once the host
+    // is done: that one is the later, and this one is not to take over before it.
+    if (this.#isBatchOpen) {
+      if (this.#proposal === previous) this.#proposal = null;
+      return;
+    }
     const proposal: Proposal = {
       ...host,
       call: null,

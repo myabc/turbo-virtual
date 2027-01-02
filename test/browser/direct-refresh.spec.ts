@@ -1062,6 +1062,47 @@ test.describe("what showed the list to be out of date is asked again", () => {
 test.describe("what a listener does as a refresh gives way or ends", () => {
   const PENDING = "pending";
 
+  test("an order that the host states as a lookup is given up is the one that counts", async ({
+    page,
+  }) => {
+    const fixture = await openList(page, cards);
+    const { list, row } = fixture;
+    await row("row-2").evaluate((element) => element.setAttribute("data-turbo-virtual-pin", ""));
+    await watchEvents(page);
+    const count = await list.evaluate((host: TurboVirtualListElement) => host.count);
+    await list.evaluate(async (host: TurboVirtualListElement) => {
+      const server = host.source!;
+      let isFirst = true;
+      host.source = {
+        load: (request) => server.load(request),
+        // Never answered. The first to be given up has the host state a third order.
+        locate: ({ signal }) => {
+          if (isFirst) {
+            isFirst = false;
+            signal.addEventListener("abort", () => {
+              host.setAttribute("count", String(host.count + 1));
+              host.setAttribute("version", "third");
+            });
+          }
+          return new Promise(() => {});
+        },
+      };
+      for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+      host.setAttribute("version", "first");
+      for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+      // None at all: nothing to look up, so it would be taken over at once.
+      host.setAttribute("count", "0");
+      host.setAttribute("version", "second");
+      for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+    });
+    expect(await eventNames(page)).toEqual([]);
+    expect(await list.evaluate((host: TurboVirtualListElement) => host.count)).toBe(count);
+    expect(
+      await list.evaluate((host) => [host.getAttribute("count"), host.getAttribute("version")]),
+    ).toEqual([String(count + 1), "third"]);
+    await expect(row("row-2")).toBeAttached();
+  });
+
   test("a refresh called for as a lookup is given up is the one that counts", async ({ page }) => {
     const fixture = await openList(page, cards);
     const { admin, list, row, refresh } = fixture;
