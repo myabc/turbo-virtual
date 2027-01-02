@@ -844,6 +844,33 @@ test("a rendered list put in for one src leaves no pinned row in another that a 
   await expect(page.locator("#rows [data-turbo-virtual-pin]")).toHaveCount(0);
 });
 
+test("rows that a morph brought are not taken for a version that is stated as their list comes in", async ({
+  page,
+}) => {
+  const { list } = await openList(page, { tags: ["list-rows", "div"] });
+  await nameList(page);
+  await page.evaluate(() => {
+    customElements.define(
+      "list-rows",
+      class extends HTMLElement {
+        static observedAttributes = ["class"];
+
+        attributeChangedCallback(_name: string, _old: string | null, value: string | null) {
+          if (!this.isConnected || value !== "of-another") return;
+          // Another order of the list, stated as the list takes its attributes.
+          this.closest("turbo-virtual-list")!.setAttribute("version", "later");
+        }
+      },
+    );
+  });
+  const urls = watchRequests(page);
+  await morphToAnother(list);
+  await expect(list).toHaveAttribute("src", /other=1/);
+  await frames(page, 20);
+  // The rows came for the version before: the page is asked of the source.
+  expect(urls.some((url) => /other=1.*[?&]offset=0(&|$)/.test(url))).toBe(true);
+});
+
 test("a list that came for one offset is not taken where the host states another", async ({
   page,
 }) => {

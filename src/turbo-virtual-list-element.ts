@@ -1085,6 +1085,12 @@ export class TurboVirtualListElement extends HTMLElement {
     this.#returnsToStart ||= !this.#wasAtEdge;
     // A script that sets `src` brings no rows, and the host's offset is of rows long gone.
     this.#startsWithoutSlice = staged === null;
+    // Rows came as a slice of the order that the host stated then. Whoever answered any
+    // of the steps can have stated another: they are not rows of that one.
+    if (staged && this.#statedSlice() !== this.#broughtAs) {
+      list.replaceChildren();
+      this.#startsWithoutSlice = true;
+    }
     this.#isDropping = false;
     this.#src = named;
     return null;
