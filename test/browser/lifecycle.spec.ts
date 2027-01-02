@@ -690,6 +690,32 @@ test("a list put in the place of the old one as that takes its attributes is rea
   expect(urls.filter((url) => /[?&]offset=0(&|$)/.test(url))).toEqual([]);
 });
 
+test("a morph to another src whose host cannot be read leaves the list as it is", async ({
+  page,
+}) => {
+  const { list } = await openList(page);
+  await nameList(page);
+  await list.evaluate((host) => {
+    const next = host.cloneNode(true) as Element;
+    next.setAttribute("src", `${host.getAttribute("src")}&other=1`);
+    next.setAttribute("count", "many");
+    const rows = next.querySelector("[data-turbo-virtual-list]")!;
+    rows.className = "of-another";
+    rows.setAttribute("aria-label", "Another list");
+    for (const text of rows.querySelectorAll(".t")) text.textContent = "of another list";
+    window.Turbo.morphElements(host, next);
+  });
+  await frames(page, 10);
+  const rows = page.locator("#rows");
+  await expect(rows).toHaveClass("of-this");
+  await expect(rows).toHaveAttribute("aria-label", "This list");
+  await expect(page.locator("#rows .t", { hasText: "of another list" })).toHaveCount(0);
+  // Once the host can be read, the list that came for that `src` is taken after all.
+  await list.evaluate((host) => host.setAttribute("count", "1000"));
+  await expect(rows).toHaveClass("of-another");
+  await expect(rows.locator(".t").first()).toHaveText("of another list");
+});
+
 test("a morph to another src leaves out what cannot be a row", async ({ page }) => {
   const { list } = await openList(page);
   const before = await place(page);

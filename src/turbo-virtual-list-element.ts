@@ -472,6 +472,12 @@ export class TurboVirtualListElement extends HTMLElement {
       return this.getAttribute("src") === named ? null : false;
     };
     if (this.#src !== null && named !== this.#src) {
+      // Before anything of the old list is touched: a host that cannot be read leaves it.
+      const isReadable = this.#attempt(() => {
+        if (!named) throw new TypeError("The src attribute is required");
+        return this.#readAttributes();
+      });
+      if (!isReadable) return true;
       const end = this.#dropOldList(overtaken);
       if (end !== null) return end;
     }
