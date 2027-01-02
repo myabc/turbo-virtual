@@ -13,6 +13,12 @@ type Dispute =
   | { kind: "lookup"; keys: readonly string[] }
   | { kind: "host" };
 
+/** Why a list is out of date, and what showed it. */
+export interface Staleness {
+  reason: StaleDetail["reason"];
+  dispute: Dispute;
+}
+
 /** Pages kept beyond the rows that are mounted. */
 const SPARE_PAGES = 10;
 
@@ -61,6 +67,7 @@ export class RowPages {
   #isReported = false;
   /** What showed the list to be stale, to be asked again before it counts as up to date. */
   #dispute: Dispute | null = null;
+  #staleReason: StaleDetail["reason"] = "version";
   /** Ends the asking again that is under way; null when none is. */
   #check: AbortController | null = null;
   /** Whether asking again has failed, and `retry()` is to have it asked once more. */
@@ -587,11 +594,31 @@ export class RowPages {
 
   #reportStale(reason: StaleDetail["reason"], dispute: Dispute): void {
     // The first of an episode is what is asked again: what follows can be its consequence.
-    if (!this.#isStale) this.#dispute = dispute;
+    if (!this.#isStale) {
+      this.#dispute = dispute;
+      this.#staleReason = reason;
+    }
     this.#isStale = true;
     if (this.#isReported) return;
     this.#isReported = true;
     this.#options.onStale(reason);
+  }
+
+  /**
+   * Why the list is out of date, for a run that takes up where this one ends; null when
+   * it is not.
+   */
+  get staleness(): Staleness | null {
+    if (!this.#isStale) return null;
+    return { reason: this.#staleReason, dispute: this.#dispute ?? { kind: "host" } };
+  }
+
+  /**
+   * Takes up a list that was out of date when its last run ended: it still is, and
+   * whoever listens in this run is told.
+   */
+  resumeStale({ reason, dispute }: Staleness): void {
+    this.#reportStale(reason, dispute);
   }
 
   /** The list is up to date as far as anyone knows: nothing is in dispute. */

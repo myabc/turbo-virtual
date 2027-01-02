@@ -16,8 +16,8 @@ const frames = (page: Page, count = 5) =>
   }, count);
 
 /** A pinned draft in row-9001, and the reader back at row-451. */
-async function openWithDraft(page: Page) {
-  const fixture = await openList(page, cards);
+async function openWithDraft(page: Page, options: ListOptions = {}) {
+  const fixture = await openList(page, { ...cards, ...options });
   const { list, row } = fixture;
   await scrollTo(list, 9000);
   const input = row("row-9001").locator("input");
@@ -80,30 +80,116 @@ test("moving a live host keeps its editor", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test("a host that comes back to another order does not trust where its rows were", async ({
-  page,
-}) => {
-  const fixture = await openWithDraft(page);
-  const { admin, list, row } = fixture;
-  await admin("move", { from: 100, to: 6000 });
-  const next = await admin("state");
-  await list.evaluate(
+/** Takes the host out, states another count and version on it, and puts it back. */
+const comeBackWith = (list: Fixture["list"], count: number, version: string) =>
+  list.evaluate(
     (host: TurboVirtualListElement, [count, version]) => {
       const parent = host.parentElement!;
+      const top = host.scrollTop;
       host.remove();
       // As a page does that has kept the element and knows the list to have changed.
       host.setAttribute("count", count);
       host.setAttribute("version", version);
       parent.append(host);
+      host.scrollTop = top;
     },
-    [String(next.count), next.version] as const,
+    [String(count), version] as const,
   );
-  await expect(row("row-1").locator(".t")).toBeAttached();
-  expect(await list.evaluate((host: TurboVirtualListElement) => host.version)).toBe(next.version);
-  await scrollTo(list, 450);
-  await expect(row("row-452")).toHaveAttribute("data-index", "450");
-  await fixture.expectKeysMatchServer();
-  expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(false);
+
+const isSameDraft = (input: Fixture["list"], draft: unknown) =>
+  input.evaluate(
+    (element, old) => element === old && element.isConnected && (element as HTMLInputElement).value,
+    draft,
+  );
+
+test.describe("a host that comes back to another order", () => {
+  test("takes it over as a refresh, once it knows where the draft's row is", async ({ page }) => {
+    const fixture = await openWithDraft(page, { locate: true });
+    const { admin, list, row, input } = fixture;
+    const draft = await input.elementHandle();
+    await admin("move", { from: 100, to: 9500 });
+    const next = await admin("state");
+    await admin("holdlookups");
+    await comeBackWith(list, next.count, next.version);
+    await expect.poll(async () => (await admin("state")).heldLookups).toBeGreaterThan(0);
+    // Until then the list is as it was, with the draft in it.
+    expect(await list.evaluate((host: TurboVirtualListElement) => host.version)).not.toBe(
+      next.version,
+    );
+    expect(await isSameDraft(input, draft)).toBe("unsent draft");
+    await admin("releaselookups");
+    await expect
+      .poll(() => list.evaluate((host: TurboVirtualListElement) => host.version))
+      .toBe(next.version);
+    expect(await isSameDraft(input, draft)).toBe("unsent draft");
+    await expect(row("row-9001")).toHaveAttribute(
+      "data-index",
+      String(next.keys.indexOf("row-9001")),
+    );
+    await fixture.expectKeysMatchServer();
+    expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(false);
+  });
+
+  test("waits with it, without lookup, for as long as the draft is pinned", async ({ page }) => {
+    const fixture = await openWithDraft(page);
+    const { admin, list, row, input } = fixture;
+    const draft = await input.elementHandle();
+    const before = await list.evaluate((host: TurboVirtualListElement) => host.version);
+    await admin("move", { from: 100, to: 9500 });
+    const next = await admin("state");
+    await comeBackWith(list, next.count, next.version);
+    await frames(page, 10);
+    expect(await list.evaluate((host: TurboVirtualListElement) => host.version)).toBe(before);
+    expect(await isSameDraft(input, draft)).toBe("unsent draft");
+    await row("row-9001").evaluate((element) => element.removeAttribute("data-turbo-virtual-pin"));
+    await expect
+      .poll(() => list.evaluate((host: TurboVirtualListElement) => host.version))
+      .toBe(next.version);
+    await scrollTo(list, 450);
+    await expect(row("row-452")).toHaveAttribute("data-index", "450");
+    await fixture.expectKeysMatchServer();
+  });
+
+  test("does not take another count under the same version for an order", async ({ page }) => {
+    const fixture = await openWithDraft(page);
+    const { list, input } = fixture;
+    const draft = await input.elementHandle();
+    const before = await list.evaluate((host: TurboVirtualListElement) => ({
+      count: host.count,
+      version: host.version!,
+    }));
+    await comeBackWith(list, before.count + 1, before.version);
+    await expect
+      .poll(() => list.evaluate((host: TurboVirtualListElement) => host.stale))
+      .toBe(true);
+    expect(
+      await list.evaluate((host: TurboVirtualListElement) => ({
+        count: host.count,
+        version: host.version,
+        stated: host.getAttribute("count"),
+      })),
+    ).toEqual({ ...before, stated: String(before.count) });
+    expect(await isSameDraft(input, draft)).toBe("unsent draft");
+  });
+});
+
+test("a host that was out of date when it left is so when it comes back, with its draft", async ({
+  page,
+}) => {
+  const fixture = await openWithDraft(page);
+  const { admin, list, input } = fixture;
+  const draft = await input.elementHandle();
+  await admin("move", { from: 100, to: 9500 });
+  await scrollTo(list, 2000);
+  await expect.poll(() => list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(true);
+  await list.evaluate((host) => {
+    const top = host.scrollTop;
+    host.parentElement!.append(host);
+    host.scrollTop = top;
+  });
+  await frames(page, 10);
+  expect(await list.evaluate((host: TurboVirtualListElement) => host.stale)).toBe(true);
+  expect(await isSameDraft(input, draft)).toBe("unsent draft");
 });
 
 test("a copy of the host knows nothing of where the rows of the original were", async ({

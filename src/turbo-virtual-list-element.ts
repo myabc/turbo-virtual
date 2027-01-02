@@ -15,7 +15,7 @@ import { ReaderPosition, type RevealOptions } from "./reader-position.ts";
 import { Refresh, type RefreshResult } from "./refresh.ts";
 import { parseRow, Renderer } from "./renderer.ts";
 import type { RowLocation } from "./row-order.ts";
-import { RowPages } from "./row-pages.ts";
+import { RowPages, type Staleness } from "./row-pages.ts";
 import { RowWindow } from "./row-window.ts";
 import { Scroller } from "./scroller.ts";
 import { StaleList } from "./stale-list.ts";
@@ -28,6 +28,8 @@ interface LeftRows {
   count: number;
   version: string;
   positions: RowLocation[];
+  /** Why the list was out of date then; null when it was not. */
+  stale: Staleness | null;
 }
 
 /**
@@ -382,7 +384,14 @@ export class TurboVirtualListElement extends HTMLElement {
     if (this.#src !== null && this.getAttribute("src") !== this.#src) this.#dropOldList();
     const markup = this.#attempt(() => this.#readMarkup());
     if (!markup) return;
-    const { list, scroller, renderer, count, version, pin, src, inline, kept } = markup;
+    const { list, scroller, renderer, pin, src, inline, kept } = markup;
+    // The same list put back: it is as it was when it was taken out, whatever the host
+    // states by now. That is an order to change to, as any that a script states.
+    const left = this.#left;
+    const resumed =
+      inline === null && left?.list === list && left.src === this.getAttribute("src") ? left : null;
+    const { count, version } = resumed ?? markup;
+    const isChanged = resumed !== null && (markup.count !== count || markup.version !== version);
     // Before anything else reads the rows: a snapshot of the page has our traces.
     renderer.clear();
     renderer.mark();
@@ -582,6 +591,14 @@ export class TurboVirtualListElement extends HTMLElement {
     // Its first render can have the application take the list out.
     if (signal.aborted) return;
     this.#pins.observe(signal);
+    const stale = resumed?.stale;
+    if (stale) {
+      // Not while the list starts: whoever hears of it can take the list out.
+      queueMicrotask(() => {
+        if (!signal.aborted) this.#pages.resumeStale(stale);
+      });
+    }
+    if (isChanged) this.#refreshStarting();
   }
 
   /**
@@ -680,7 +697,6 @@ export class TurboVirtualListElement extends HTMLElement {
    */
   #leave(): LeftRows | null {
     const pages = this.#pages;
-    if (pages.isStale) return null;
     const positions: RowLocation[] = [];
     for (const row of this.#list.children) {
       if (this.#renderer.isPlaceholder(row) || row.id === "") continue;
@@ -693,6 +709,7 @@ export class TurboVirtualListElement extends HTMLElement {
       count: pages.order.size,
       version: pages.version,
       positions,
+      stale: pages.staleness,
     };
   }
 
