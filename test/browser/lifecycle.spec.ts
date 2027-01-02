@@ -773,6 +773,77 @@ test("a list put in for one src is not taken for another that a script names aft
   expect(urls.some((url) => /third=1.*[?&]offset=0(&|$)/.test(url))).toBe(true);
 });
 
+for (const order of ["before", "after"] as const) {
+  test(`a list put in ${order} its src is named is read with its rows, from where it opens`, async ({
+    page,
+  }) => {
+    const { list } = await openList(page);
+    // Far from where the list opens.
+    await list.evaluate((host) => {
+      host.scrollTop = 30_000;
+    });
+    await expect.poll(async () => (await place(page))?.key).not.toBe("row-1");
+    await frames(page, 10);
+    const urls = watchRequests(page);
+    await list.evaluate(async (host, order) => {
+      const bundle: string = "/turbo-virtual.js";
+      const { HttpPageSource: Source } = (await import(bundle)) as {
+        HttpPageSource: typeof HttpPageSource;
+      };
+      const other = `${host.getAttribute("src")}&other=1`;
+      const first = await new Source(other).load({
+        offset: 0,
+        limit: 32,
+        signal: new AbortController().signal,
+      });
+      const old = host.querySelector("[data-turbo-virtual-list]")!;
+      // Markup for another list, as a server sends it: a slice at its start.
+      const fresh = old.cloneNode(false) as Element;
+      fresh.removeAttribute("data-turbo-virtual-rendered");
+      fresh.removeAttribute("style");
+      fresh.className = "of-another";
+      fresh.innerHTML = first.rows.map(({ html }) => html).join("");
+      if (order === "before") old.replaceWith(fresh);
+      host.setAttribute("offset", "0");
+      host.setAttribute("src", other);
+      if (order === "after") old.replaceWith(fresh);
+    }, order);
+    await expect(list).toHaveAttribute("src", /other=1/);
+    await expect(page.locator("#rows")).toHaveClass("of-another");
+    await expectOpenedAtStart(page);
+    await frames(page, 10);
+    await expectRealRows(page);
+    // The rows that came with the list are known: their page is asked for by the test
+    // alone, which made the list of it.
+    expect(urls.filter((url) => /other=1.*[?&]offset=0(&|$)/.test(url))).toHaveLength(1);
+  });
+}
+
+test("a rendered list put in for one src leaves no pinned row in another that a script names after", async ({
+  page,
+}) => {
+  const { list } = await openList(page);
+  await list.evaluate((host) => {
+    const old = host.querySelector("[data-turbo-virtual-list]")!;
+    // A copy of a rendered list, marks and all, with rows that say whose they are.
+    const fresh = old.cloneNode(true) as Element;
+    for (const text of fresh.querySelectorAll(".t")) text.textContent = "of another list";
+    fresh
+      .querySelectorAll(":scope > [id]:not(.placeholder)")[1]!
+      .setAttribute("data-turbo-virtual-pin", "");
+    const src = host.getAttribute("src")!;
+    old.replaceWith(fresh);
+    host.setAttribute("src", `${src}&other=1`);
+    host.setAttribute("src", `${src}&other=1&third=1`);
+  });
+  await expect(list).toHaveAttribute("src", /third=1/);
+  await expectOpenedAtStart(page);
+  await frames(page, 10);
+  await expectRealRows(page);
+  await expect(page.locator("#rows .t", { hasText: "of another list" })).toHaveCount(0);
+  await expect(page.locator("#rows [data-turbo-virtual-pin]")).toHaveCount(0);
+});
+
 test("a list that came for one offset is not taken where the host states another", async ({
   page,
 }) => {

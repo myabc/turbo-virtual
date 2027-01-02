@@ -114,10 +114,11 @@ export class TurboVirtualListElement extends HTMLElement {
    */
   #broughtAs: string | null = null;
   /**
-   * A list element that the application put in the place of the old one, in the very
-   * step in which it named another `src`: evidence that its rows came for that `src`.
+   * The list element that was in the host when a `src` was last named for it, and that
+   * `src`: its rows came for that one. A list that is put in after a `src` was named came
+   * for the `src` that the host has by then.
    */
-  #listFor: { list: Element; src: string | null } | null = null;
+  #listSeen: { list: Element | null; src: string | null } | null = null;
   /**
    * Whether the rows of the list are being taken out for another `src`, and that was not
    * finished: what is in the list is then no state of any list, and is taken out anew.
@@ -329,6 +330,8 @@ export class TurboVirtualListElement extends HTMLElement {
 
   connectedCallback(): void {
     this.#connected = true;
+    // One that was put in while the element was out of the page, where no `src` is heard.
+    this.#noteList();
     this.#start();
   }
 
@@ -353,7 +356,16 @@ export class TurboVirtualListElement extends HTMLElement {
       // attribute says in the end, and nothing of a list or an order that ends with it.
       this.#isLocateChanged = true;
       this.#queueUpdate();
-    } else this.#queueUpdate();
+    } else {
+      if (name === "src") this.#noteList();
+      this.#queueUpdate();
+    }
+  }
+
+  /** Notes which `src` the list element that is in the host has come for. */
+  #noteList(): void {
+    const list = this.#findList();
+    if (this.#listSeen?.list !== list) this.#listSeen = { list, src: this.getAttribute("src") };
   }
 
   /** As the list started: where it opens stays the same for as long as it runs. */
@@ -782,7 +794,7 @@ export class TurboVirtualListElement extends HTMLElement {
     // What a morph brought is taken, or was for another list. Not what came for this
     // one while the host is still to be acted on, which reads it once more.
     if (!this.#updateQueued || this.#broughtFor !== named) this.#brought = null;
-    this.#listFor = null;
+    this.#listSeen = { list, src: named };
     this.#warnOfInline();
     this.#window.start();
     // Its first render can have the application take the list out.
@@ -1035,13 +1047,16 @@ export class TurboVirtualListElement extends HTMLElement {
     const rows = refresh?.rows ?? [];
     /**
      * The application has put another list element in the place of the old one, which
-     * is left alone. The new one is read with its rows only where it came in as this
-     * `src` was named: otherwise nobody knows which list they are of.
+     * is left alone. The new one is read with its rows, unless it was there already
+     * when another `src` was named: those rows are of that list, and none of them stays.
      */
     const replaced = (): null => {
       const now = this.#findList();
-      const isForThis = this.#listFor?.list === now && this.#listFor.src === named;
-      this.#startsWithoutSlice = !isForThis;
+      const isForeign = this.#listSeen?.list === now && this.#listSeen.src !== named;
+      if (isForeign) now?.replaceChildren();
+      this.#startsWithoutSlice = isForeign;
+      // Another list in any case: the reader is not left in the middle of it.
+      this.#returnsToStart ||= !this.#wasAtEdge;
       this.#isDropping = false;
       this.#src = named;
       return null;
@@ -1061,9 +1076,6 @@ export class TurboVirtualListElement extends HTMLElement {
       // The attributes of a list say nothing of its rows: those stay what they were.
       if (at > 0) this.#isDropping = true;
       step();
-      const now = this.#findList();
-      const src = this.getAttribute("src");
-      if (now && now !== list && src !== named) this.#listFor = { list: now, src };
       const end = overtaken();
       if (end !== null) return end;
     }
